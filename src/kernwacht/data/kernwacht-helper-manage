@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Starter für Polkit-Aktion org.kernwacht.manage (immer Passwort-Abfrage).
+# Lässt AUSSCHLIESSLICH Verwaltungs-Schritte durch.
+set -euo pipefail
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+case "${1:-}" in
+  dnf-install|dnf-remove|dnf-autoremove|dnf-clean-packages|journal-vacuum|service-restart|reboot) ;;
+  *) echo "Dieser Schritt gehört nicht zur Verwaltung." >&2; exit 2 ;;
+esac
+export KERNWACHT_ACTION=manage
+exec "$DIR/kernwacht-helper" "$@"

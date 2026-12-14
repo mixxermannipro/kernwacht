@@ -1,0 +1,161 @@
+#!/usr/bin/env bash
+# kernwacht-helper – einziger Root-Helper von Kernwacht.
+# Feste Subkommando-Whitelist. Keine Shell-Ausführung, keine freien Argumente.
+# Wird ausschließlich über die drei Starter-Skripte via pkexec aufgerufen:
+#   kernwacht-helper-update    (org.kernwacht.update)
+#   kernwacht-helper-manage    (org.kernwacht.manage)
+#   kernwacht-helper-configure (org.kernwacht.configure-policy)
+# Jeder Starter setzt KERNWACHT_ACTION; diese Variable kann ein normaler
+# Benutzer nicht fälschen (pkexec leert die Umgebung bis auf eine Whitelist).
+set -euo pipefail
+
+usage() {
+  echo "Verwendung: kernwacht-helper <subkommando> [argumente]" >&2
+  exit 2
+}
+
+require_action() {
+  # Alle übergebenen Argumente sind erlaubte Aktionen für dieses Subkommando.
+  local allowed ok="" a
+  allowed="${KERNWACHT_ACTION:-}"
+  for a in "$@"; do
+    if [[ "$allowed" == "$a" ]]; then ok=1; fi
+  done
+  [[ -n "$ok" ]] || { echo "Dieser Schritt darf nur über den vorgesehenen Passwort-Dialog laufen." >&2; exit 2; }
+}
+
+valid_pkg() {
+  [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._+-]*$ && "$1" != *".."* ]]
+}
+valid_ref() {
+  [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*(\.[A-Za-z0-9._-]+)*(/[A-Za-z0-9._-]+)*$ && "$1" == *.* ]]
+}
+
+cmd="${1:-}"
+shift || true
+
+case "$cmd" in
+  dnf-upgrade)
+    for a in "$@"; do
+      valid_pkg "$a" || { echo "Ungültiger Paketname." >&2; exit 2; }
+    done
+    require_action update
+    exec dnf5 upgrade --refresh --assumeyes "$@"
+    ;;
+  dnf-install)
+    [[ $# -ge 1 ]] || usage
+    for a in "$@"; do
+      valid_pkg "$a" || { echo "Ungültiger Paketname." >&2; exit 2; }
+    done
+    require_action manage
+    exec dnf5 install --assumeyes "$@"
+    ;;
+  dnf-remove)
+    [[ $# -ge 1 ]] || usage
+    protected=(systemd kernel kernel-core kernel-modules kernel-modules-core glibc dnf5 dnf5-plugins rpm plasma-desktop plasma-workspace sddm NetworkManager polkit sudo bash kwin kwin-wayland wayland xorg-x11-server mesa-dri-drivers mesa-vulkan-drivers grub2-common grub2-tools fwupd flatpak qt6-qtbase systemd-libs systemd-udev audit selinux-policy-targeted)
+    for a in "$@"; do
+      valid_pkg "$a" || { echo "Ungültiger Paketname." >&2; exit 2; }
+      low="${a,,}"
+      for p in "${protected[@]}"; do
+        plow="${p,,}"
+        if [[ "$low" == "$plow" || "$low" == "$plow"-* || "$low" == "$plow".* ]]; then
+          echo "Geschütztes Systempaket darf nicht entfernt werden." >&2
+          exit 2
+        fi
+      done
+    done
+    require_action manage
+    exec dnf5 remove --assumeyes "$@"
+    ;;
+  dnf-autoremove)
+    [[ $# -eq 0 ]] || usage
+    require_action manage
+    exec dnf5 autoremove --assumeyes
+    ;;
+  dnf-clean-packages)
+    [[ $# -eq 0 ]] || usage
+    require_action manage
+    exec dnf5 clean packages
+    ;;
+  flatpak-upgrade-system)
+    [[ $# -eq 0 ]] || usage
+    require_action update
+    exec flatpak update --system --assumeyes
+    ;;
+  flatpak-update-one-system)
+    [[ $# -eq 1 ]] || usage
+    valid_ref "$1" || { echo "Ungültige App-Kennung." >&2; exit 2; }
+    require_action update
+    exec flatpak update --system --assumeyes "$1"
+    ;;
+  fwupd-update)
+    [[ $# -eq 0 ]] || usage
+    require_action update
+    fwupdmgr refresh --force || true
+    exec fwupdmgr update --assumeyes --no-reboot-check
+    ;;
+  fwupd-update-one)
+    [[ $# -eq 1 ]] || usage
+    [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]] || { echo "Ungültige Geräte-Kennung." >&2; exit 2; }
+    require_action update
+    fwupdmgr refresh --force || true
+    exec fwupdmgr update --assumeyes --no-reboot-check "$1"
+    ;;
+  journal-vacuum)
+    [[ $# -eq 0 ]] || usage
+    require_action manage
+    exec journalctl --vacuum-time=14d
+    ;;
+  service-restart)
+    unit="${1:-}"
+    [[ "$unit" =~ ^[A-Za-z0-9@._:-]+\.(service|socket|timer)$ ]] || { echo "Ungültiger Dienstname." >&2; exit 2; }
+    require_action manage
+    exec systemctl restart "$unit"
+    ;;
+  reboot)
+    [[ $# -eq 0 ]] || usage
+    require_action manage
+    exec systemctl reboot
+    ;;
+  configure-passwordless)
+    # Argumente: enable|disable <benutzername> – alles streng validiert.
+    [[ $# -eq 2 ]] || usage
+    mode="$1"; user="$2"
+    [[ "$mode" == "enable" || "$mode" == "disable" ]] || { echo "Ungültiger Modus." >&2; exit 2; }
+    [[ "$user" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || { echo "Ungültiger Benutzername." >&2; exit 2; }
+    require_action configure
+    rule_file="/etc/polkit-1/rules.d/50-kernwacht-updates.rules"
+    if [[ "$mode" == "disable" ]]; then
+      rm -f "$rule_file"
+      echo "Passwortfrei-Regel entfernt."
+      exit 0
+    fi
+    # Nur für echte wheel-Mitglieder schreiben.
+    id -nG "$user" >/dev/null 2>&1 || { echo "Benutzer existiert nicht." >&2; exit 2; }
+    groups_of="$(id -nG "$user")"
+    case " $groups_of " in
+      *" wheel "*) ;;
+      *) echo "Benutzer ist nicht in der wheel-Gruppe." >&2; exit 2 ;;
+    esac
+    mkdir -p "$(dirname "$rule_file")"
+    tmp="$(mktemp "$(dirname "$rule_file")/.50-kernwacht-updates.tmp.XXXXXX")"
+    trap 'rm -f "$tmp"' EXIT
+    {
+      echo "// Kernwacht: Updates ohne Passwortabfrage (nur für diesen Benutzer)"
+      echo "polkit.addRule(function(action, subject) {"
+      printf '    if (action.id == "org.kernwacht.update" && subject.user == "%s" && subject.isInGroup("wheel")) {\n' "$user"
+      echo "        return polkit.Result.YES;"
+      echo "    }"
+      echo "});"
+    } > "$tmp"
+    chmod 0644 "$tmp"
+    chown root:root "$tmp" || true
+    mv -f "$tmp" "$rule_file"
+    trap - EXIT
+    echo "Passwortfrei-Regel eingerichtet."
+    ;;
+  *)
+    echo "Unbekanntes Subkommando." >&2
+    exit 2
+    ;;
+esac

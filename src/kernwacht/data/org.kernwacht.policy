@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC
+ "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/software/polkit/policyconfig-1.0.dtd">
+<policyconfig>
+  <vendor>Kernwacht</vendor>
+
+  <!-- Drei getrennte Aktionen mit eigenen Starter-Skripten (exec.path).
+       Nur org.kernwacht.update kann per Regel in
+       /etc/polkit-1/rules.d/50-kernwacht-updates.rules passwortfrei
+       geschaltet werden – ausschließlich für den eingerichteten Benutzer
+       in der wheel-Gruppe. Verwaltung und Einstellungs-Änderung fragen
+       immer nach dem Passwort (auth_admin_keep).
+       Installation (einmalig, mit sudo):
+         install -m 0755 src/kernwacht/data/kernwacht-helper* /usr/libexec/
+         install -m 0644 src/kernwacht/data/org.kernwacht.policy \
+             /usr/share/polkit-1/actions/ -->
+
+  <action id="org.kernwacht.update">
+    <description>Kernwacht: Updates installieren</description>
+    <message>Kernwacht darf Updates installieren.</message>
+    <icon_name>kernwacht</icon_name>
+    <defaults>
+      <allow_any>auth_admin_keep</allow_any>
+      <allow_inactive>auth_admin_keep</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/kernwacht-helper-update</annotate>
+    <annotate key="org.freedesktop.policykit.exec.allow_gui">true</annotate>
+  </action>
+
+  <action id="org.kernwacht.manage">
+    <description>Kernwacht: Apps verwalten und System pflegen</description>
+    <message>Kernwacht darf diese Systemänderung durchführen.</message>
+    <icon_name>kernwacht</icon_name>
+    <defaults>
+      <allow_any>auth_admin_keep</allow_any>
+      <allow_inactive>auth_admin_keep</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/kernwacht-helper-manage</annotate>
+    <annotate key="org.freedesktop.policykit.exec.allow_gui">true</annotate>
+  </action>
+
+  <action id="org.kernwacht.configure-policy">
+    <description>Kernwacht: Passwortfrei-Regel für Updates einrichten</description>
+    <message>Kernwacht darf die Passwortfrei-Einstellung ändern. Dein Passwort wird nicht gespeichert.</message>
+    <icon_name>kernwacht</icon_name>
+    <defaults>
+      <allow_any>auth_admin_keep</allow_any>
+      <allow_inactive>auth_admin_keep</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/kernwacht-helper-configure</annotate>
+    <annotate key="org.freedesktop.policykit.exec.allow_gui">true</annotate>
+  </action>
+</policyconfig>

@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg width="512" height="512" viewBox="0 0 512 512" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <!-- Apple-typischer Saphir-Indigo-Verlauf -->
+    <linearGradient id="bg" x1="56" y1="24" x2="456" y2="488" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#38BDF8"/>
+      <stop offset="0.48" stop-color="#0A84FF"/>
+      <stop offset="1" stop-color="#4338CA"/>
+    </linearGradient>
+
+    <!-- Sanfter Lichtschein von oben -->
+    <radialGradient id="topGlow" cx="0.5" cy="0.16" r="0.72">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.28"/>
+      <stop offset="0.55" stop-color="#FFFFFF" stop-opacity="0.06"/>
+      <stop offset="1" stop-color="#000000" stop-opacity="0.08"/>
+    </radialGradient>
+
+    <!-- Weicher Puls-Verlauf -->
+    <linearGradient id="waveGrad" x1="96" y1="256" x2="416" y2="256" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#E0F2FE" stop-opacity="0.88"/>
+      <stop offset="0.48" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#E0F2FE" stop-opacity="0.88"/>
+    </linearGradient>
+
+    <filter id="softShadow" x="-15%" y="-15%" width="130%" height="130%">
+      <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#0B1B4D" flood-opacity="0.28"/>
+    </filter>
+  </defs>
+
+  <!-- Squircle-Grundform -->
+  <rect x="20" y="20" width="472" height="472" rx="108" fill="url(#bg)"/>
+  <rect x="20" y="20" width="472" height="472" rx="108" fill="url(#topGlow)"/>
+  <rect x="22" y="22" width="468" height="468" rx="106" stroke="#FFFFFF" stroke-opacity="0.26" stroke-width="3"/>
+
+  <!-- Dezente konzentrische Puls-Ringe -->
+  <circle cx="256" cy="256" r="154" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="2.5"/>
+  <circle cx="256" cy="256" r="112" fill="#FFFFFF" fill-opacity="0.08" stroke="#FFFFFF" stroke-opacity="0.20" stroke-width="2"/>
+
+  <!-- Präzise Puls-Welle -->
+  <path
+    d="M 102 256
+       L 158 256
+       C 172 256, 178 256, 186 238
+       L 214 166
+       C 220 150, 232 150, 238 168
+       L 272 342
+       C 278 360, 290 360, 296 342
+       L 322 232
+       C 328 214, 338 214, 346 230
+       L 358 256
+       L 410 256"
+    stroke="url(#waveGrad)"
+    stroke-width="24"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+    filter="url(#softShadow)"/>
+
+  <!-- Akzentpunkt am Impuls-Start -->
+  <circle cx="226" cy="158" r="9" fill="#FFFFFF"/>
+  <circle cx="226" cy="158" r="17" fill="#FFFFFF" fill-opacity="0.28"/>
+</svg>

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Kernwacht
+GenericName=Updates, Apps & Task-Manager
+Comment=Updates prüfen und installieren, Apps verwalten, laufende Programme im Blick
+Exec=kernwacht
+Icon=kernwacht
+Terminal=false
+Categories=System;
+Keywords=Update;Aktualisierung;Apps;Task-Manager;Kernwacht;
+StartupNotify=true

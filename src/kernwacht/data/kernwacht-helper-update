@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Starter für Polkit-Aktion org.kernwacht.update.
+# Lässt AUSSCHLIESSLICH Update-Schritte durch und kennzeichnet sie für den Haupthelper.
+set -euo pipefail
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+case "${1:-}" in
+  dnf-upgrade|flatpak-upgrade-system|flatpak-update-one-system|fwupd-update|fwupd-update-one) ;;
+  *) echo "Dieser Schritt gehört nicht zu den Updates." >&2; exit 2 ;;
+esac
+export KERNWACHT_ACTION=update
+exec "$DIR/kernwacht-helper" "$@"

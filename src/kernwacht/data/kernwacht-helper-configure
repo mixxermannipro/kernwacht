@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Starter für Polkit-Aktion org.kernwacht.configure-policy (immer Passwort-Abfrage).
+# Lässt AUSSCHLIESSLICH das Ein-/Ausschalten der Passwortfrei-Regel durch.
+set -euo pipefail
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+case "${1:-}" in
+  configure-passwordless) ;;
+  *) echo "Dieser Schritt gehört nicht zur Einstellung." >&2; exit 2 ;;
+esac
+export KERNWACHT_ACTION=configure
+exec "$DIR/kernwacht-helper" "$@"

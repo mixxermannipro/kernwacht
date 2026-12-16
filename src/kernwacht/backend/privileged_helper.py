@@ -33,7 +33,8 @@ _HELPER_DIRS = [
 ]
 
 UPDATE_ACTIONS = {"dnf-upgrade", "flatpak-upgrade-system", "flatpak-update-one-system",
-                  "fwupd-update", "fwupd-update-one", "openwhispr-install"}
+                  "fwupd-update", "fwupd-update-one", "openwhispr-install",
+                  "apt-upgrade", "pacman-upgrade", "zypper-upgrade"}
 MANAGE_ACTIONS = {"dnf-install", "dnf-remove", "dnf-autoremove", "dnf-clean-packages",
                   "journal-vacuum", "service-restart", "reboot"}
 CONFIGURE_ACTIONS = {"configure-passwordless"}
@@ -134,6 +135,9 @@ WHITELIST: dict[str, tuple] = {
     "fwupd-update": (_no_args, 0, 0),
     "fwupd-update-one": (_fwupd_id, 1, 1),
     "openwhispr-install": (_openwhispr_version, 1, 1),
+    "apt-upgrade": (_pkgs, 1, 200),
+    "pacman-upgrade": (_no_args, 0, 0),
+    "zypper-upgrade": (_pkgs, 1, 200),
     "journal-vacuum": (_no_args, 0, 0),
     "service-restart": (_unit_name, 1, 1),
     "reboot": (_no_args, 0, 0),

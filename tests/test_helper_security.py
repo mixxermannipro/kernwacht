@@ -192,3 +192,41 @@ def test_helper_script_blocks_protected_and_traversal():
     assert svc_argv is not None and svc_argv[-2:] == ["service-restart", "bluetooth.service"]
     assert ph.build_argv("service-restart", ["bad;id"]) is None
     assert ph.build_argv("service-restart", ["foo.bar"]) is None
+
+def test_multi_distro_helper_commands():
+    import subprocess
+
+    helper = str(ph.HELPER_CANDIDATES[-1])
+    data_dir = Path(helper).parent
+
+    # apt/zypper: nur validierte Paketnamen, Starter ist der Update-Starter
+    apt_argv = ph.build_argv("apt-upgrade", ["firefox", "g++-13"])
+    assert apt_argv is not None and apt_argv[1].endswith("kernwacht-helper-update")
+    assert apt_argv[-3:] == ["apt-upgrade", "firefox", "g++-13"]
+    assert ph.build_argv("apt-upgrade", []) is None
+    assert ph.build_argv("apt-upgrade", ["firefox; rm -rf /"]) is None
+    assert ph.build_argv("apt-upgrade", ["../../etc/passwd"]) is None
+
+    zypper_argv = ph.build_argv("zypper-upgrade", ["kernel-default"])
+    assert zypper_argv is not None and zypper_argv[-2:] == ["zypper-upgrade", "kernel-default"]
+    assert ph.build_argv("zypper-upgrade", ["a|b"]) is None
+
+    # pacman: immer Voll-Upgrade ohne Argumente
+    pacman_argv = ph.build_argv("pacman-upgrade", [])
+    assert pacman_argv is not None and pacman_argv[-1] == "pacman-upgrade"
+    assert ph.build_argv("pacman-upgrade", ["firefox"]) is None
+
+    for sub in ("apt-upgrade", "pacman-upgrade", "zypper-upgrade"):
+        assert sub in ph.UPDATE_ACTIONS
+        assert ph.STARTER_FOR_ACTION[sub] == "kernwacht-helper-update"
+
+    # Bash-Ebene: ungültige Namen und falsche Kategorie werden abgewiesen
+    assert subprocess.run([helper, "apt-upgrade", "boese;id"],
+                          capture_output=True, text=True).returncode == 2
+    assert subprocess.run([helper, "pacman-upgrade", "extra"],
+                          capture_output=True, text=True).returncode == 2
+    man_shim = str(data_dir / "kernwacht-helper-manage")
+    assert subprocess.run([man_shim, "apt-upgrade", "firefox"],
+                          capture_output=True, text=True).returncode == 2
+    assert subprocess.run([man_shim, "pacman-upgrade"],
+                          capture_output=True, text=True).returncode == 2

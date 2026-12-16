@@ -10,7 +10,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, Signal, Slot
 
-from .util import run
+from .util import distro_family, run
 
 HOME = Path.home()
 
@@ -108,19 +108,20 @@ class CleanerService(QObject):
 
     def sizes(self) -> dict:
         items = []
-        cache = dnf_cache_size()
-        items.append({
-            "id": "dnf-cache", "name": "Paket-Cache",
-            "desc": "Heruntergeladene App- und Systemdateien, die nicht mehr benötigt werden.",
-            "size": cache, "selected_default": True,
-            "helper": "dnf-clean-packages",
-        })
-        items.append({
-            "id": "autoremove", "name": "Unbenutzte Abhängigkeiten",
-            "desc": "Systempakete, die von keiner App mehr gebraucht werden.",
-            "size": None, "selected_default": True,
-            "helper": "dnf-autoremove",
-        })
+        if distro_family() == "dnf":
+            cache = dnf_cache_size()
+            items.append({
+                "id": "dnf-cache", "name": "Paket-Cache",
+                "desc": "Heruntergeladene App- und Systemdateien, die nicht mehr benötigt werden.",
+                "size": cache, "selected_default": True,
+                "helper": "dnf-clean-packages",
+            })
+            items.append({
+                "id": "autoremove", "name": "Unbenutzte Abhängigkeiten",
+                "desc": "Systempakete, die von keiner App mehr gebraucht werden.",
+                "size": None, "selected_default": True,
+                "helper": "dnf-autoremove",
+            })
         items.append({
             "id": "flatpak-unused", "name": "Verwaiste Flatpak-Laufzeiten",
             "desc": "Alte Laufzeitumgebungen, die keine App mehr nutzt.",

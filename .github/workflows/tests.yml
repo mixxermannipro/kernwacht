@@ -1,0 +1,34 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Qt-Laufzeitbibliotheken (Headless)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libegl1 libgl1 libxkbcommon0 libdbus-1-3 libfontconfig1
+      - name: Python-Pakete
+        run: pip install --quiet pytest PySide6-Essentials
+      - name: Shell-Skripte prüfen
+        run: |
+          bash -n src/kernwacht/data/kernwacht-helper
+          bash -n src/kernwacht/data/kernwacht-helper-update
+          bash -n src/kernwacht/data/kernwacht-helper-manage
+          bash -n src/kernwacht/data/kernwacht-helper-configure
+          bash -n install.sh
+      - name: Tests ausführen
+        env:
+          QT_QPA_PLATFORM: offscreen
+          QQC2_STYLE: Basic
+          QT_QUICK_CONTROLS_STYLE: Basic
+        run: PYTHONPATH=src python -m pytest tests/ -q

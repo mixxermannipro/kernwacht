@@ -2,7 +2,7 @@
 
 **Die ruhige Wacht über den Systemkern.**
 
-Kernwacht ist eine native Desktop-App für Fedora mit KDE Plasma 6. Sie bündelt
+Kernwacht ist eine native Desktop-App für Linux (Qt 6) – entwickelt auf Fedora, lauffähig auf allen gängigen Distributionen mit systemd. Sie bündelt
 die vier täglichen Systemaufgaben in einer klaren Oberfläche – ohne Electron,
 ohne WebView und ohne dauerhaft laufenden Hintergrunddienst.
 
@@ -29,9 +29,29 @@ Verbindung zu Fedora, Red Hat oder dem KDE-Projekt.
 
 ## Voraussetzungen
 
-- Fedora mit DNF5 (ab Fedora 41) und KDE Plasma 6
+- Linux mit **systemd** (der Hintergrund-Check läuft als systemd-User-Timer)
+- Eine der unten gelisteten Distributionen (oder eine andere mit Flatpak)
 - Python 3.11 oder neuer
 - PySide6 (Qt 6) – entweder systemweit oder im lokalen App-Verzeichnis
+  (install.sh richtet bei Bedarf ein Venv mit pip ein)
+
+## Unterstützte Distributionen
+
+Kernwacht erkennt die Distribution automatisch über `/etc/os-release`
+und nutzt den passenden Paketmanager:
+
+| Distribution | System-Update-Prüfung | Update-Installation |
+|---|---|---|
+| Fedora / RHEL / Rocky u. a. (DNF5) | ✅ voll | ✅ voll (Helfer) |
+| Debian / Ubuntu und Derivate (apt) | ✅ voll | ✅ voll (Helfer) |
+| Arch Linux / Manjaro u. a. (pacman) | ✅ voll (`checkupdates` aus `pacman-contrib`) | ✅ voll (`-Syu`) |
+| openSUSE / SLES (zypper) | ✅ voll | ✅ voll (Helfer) |
+| andere mit systemd + Flatpak | Flatpak, Firmware, Werkzeuge, eigenständige Apps | wie links |
+
+Entwicklung und der Haupttest laufen auf Fedora; die anderen
+Distributionen sind durch Parser-Tests und die Ubuntu-CI abgesichert.
+Die App-Suche im Bereich „Apps“ (Fedora-Paketquellen) ist Fedora-first –
+Flathub-Suche und Flatpak-Verwaltung funktionieren überall.
 
 Die App installiert sich benutzerlokal. Nur der optionale Root-Helper für
 Systemänderungen wird einmalig mit `sudo` an die Systempfade kopiert.
@@ -49,6 +69,20 @@ cd kernwacht
 Starter `~/.local/bin/kernwacht` an und registriert Desktop-Eintrag und Icon.
 Fehlt PySide6 auf dem System, wird automatisch ein lokales App-Venv unter
 `~/.local/share/kernwacht/.venv/` eingerichtet.
+
+Optional kannst du PySide6 auch systemweit installieren
+(dann startet Kernwacht ohne Venv):
+
+```bash
+# Fedora
+sudo dnf install python3-PySide6
+# Debian/Ubuntu (PySide6 kommt danach per pip ins Venv)
+sudo apt install python3-venv python3-pip libegl1 libgl1
+# Arch Linux
+sudo pacman -S pyside6
+# openSUSE
+sudo zypper install python3-PySide6   # falls verfügbar, sonst Venv-Weg
+```
 
 Danach starten über das Anwendungsmenü oder im Terminal:
 
@@ -118,8 +152,9 @@ GitHub Security Advisories des Projekts. Details stehen in
   Systempakete.
 - **Flatpak-Laufzeiten** – gemeinsame Bausteine wie Grafiktreiber und Designs;
   sie lassen sich einzeln oder gesammelt aktualisieren.
-- **System & Sicherheit** – Fedora-Systempakete, Sicherheitshinweise werden
-  hervorgehoben. Dafür fragt das System nach dem Administratorpasswort.
+- **System & Sicherheit** – Systempakete deiner Distribution (DNF5, apt,
+  pacman oder zypper); Sicherheitshinweise werden hervorgehoben. Dafür
+  fragt das System nach dem Administratorpasswort.
 - **Eigenständige Apps** – Google Antigravity wird gegen den offiziellen
   Downloadserver geprüft und (wenn der Ordner dir gehört) direkt ohne
   Passwort aktualisiert. Weitere Electron-Apps mit eigenem Update-Kanal

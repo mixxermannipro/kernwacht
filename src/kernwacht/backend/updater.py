@@ -39,7 +39,8 @@ from .standalone import (ANTIGRAVITY_DIR, desktop_info_for_dir,
                          valid_zsync_path, version_key)
 from .util import (LAST_CHECK_FILE, Property, QObject, Signal, Slot,
                    append_update_log, run, save_json, tool_binary,
-                   translate_error, valid_cargo_crate, valid_flatpak_ref,
+                   distro_family, system_pm_label, translate_error,
+                   valid_cargo_crate, valid_flatpak_ref,
                    valid_npm_package, valid_pkg_name, valid_rustup_target,
                    which)
 
@@ -376,6 +377,79 @@ _CRATE_CACHE: dict[str, tuple[float, str]] = {}
 _CRATE_CACHE_TTL = 900.0
 
 
+def parse_apt_upgradable(text: str) -> list[dict]:
+    """Parst `apt list --upgradable` (Debian/Ubuntu).
+
+    Zeilenform: ``paket/suite neueversion arch [upgradable from: alt]``.
+    Kopfzeile („Listing... Done“) und Warnungen werden ignoriert.
+    """
+    items = []
+    for line in (text or "").splitlines():
+        s = line.strip()
+        if not s or s.startswith(("Listing", "WARNING")):
+            continue
+        m = re.match(
+            r"^([A-Za-z0-9][A-Za-z0-9.+\-]*)\/\S+\s+(\S+)\s+(\S+)"
+            r"(?:\s+\[upgradable from:\s*([^\]]+)\])?", s)
+        if not m:
+            continue
+        items.append({
+            "name": m.group(1), "version": m.group(2),
+            "current": (m.group(4) or "").strip(), "arch": m.group(3),
+            "source": "apt", "id": f"apt:{m.group(1)}",
+        })
+    return items
+
+
+def parse_pacman_updates(text: str) -> list[dict]:
+    """Parst `checkupdates` (Arch): ``repo/paket alt -> neu`` je Zeile."""
+    items = []
+    for line in (text or "").splitlines():
+        s = line.strip()
+        m = re.match(r"^(\S+)/(\S+)\s+(\S+)\s+->\s+(\S+)", s)
+        if not m:
+            continue
+        items.append({
+            "name": m.group(2), "version": m.group(4), "current": m.group(3),
+            "repo": m.group(1), "source": "pacman", "id": f"pacman:{m.group(2)}",
+        })
+    return items
+
+
+def parse_zypper_updates(text: str) -> list[dict]:
+    """Parst `zypper -x list-updates` (XML) mit Text-Fallback (openSUSE)."""
+    s = (text or "").strip()
+    if s.startswith("<"):
+        try:
+            import xml.etree.ElementTree as ET
+
+            root = ET.fromstring(s)
+            items = []
+            for el in root.iter("update"):
+                name = el.get("name") or ""
+                if not name:
+                    continue
+                items.append({
+                    "name": name, "version": el.get("version", ""),
+                    "current": el.get("current-version", ""),
+                    "arch": el.get("arch", ""),
+                    "source": "zypper", "id": f"zypper:{name}",
+                })
+            return items
+        except Exception:  # noqa: BLE001 – Fallback darunter parst die Textform
+            pass
+    items = []
+    for line in s.splitlines():
+        # zypper-Tabelle: "v  | paketname | version | repository"
+        m = re.match(r"^v?\s*\|\s*([^\s|]+)\s*\|\s*([^\s|]+)\s*\|", line.strip())
+        if m and m.group(1) not in ("Repository", "Paketname"):
+            items.append({
+                "name": m.group(1), "version": m.group(2), "current": "",
+                "source": "zypper", "id": f"zypper:{m.group(1)}",
+            })
+    return items
+
+
 def desktop_appimage_info(dirs: list[Path] | None = None) -> dict[str, dict]:
     """AppImage-Pfad → Name/Icon/Desktop-Datei aus installierten .desktop-Startern."""
     folders = dirs if dirs is not None else [
@@ -606,7 +680,7 @@ class UpdaterService(QObject):
             results.get("standalone") or ([], [])
 
         if dnf_failed:
-            errors.append("Die Fedora-Systempakete konnten nicht geprüft werden. "
+            errors.append(f"Die Systempakete ({system_pm_label()}) konnten nicht geprüft werden. "
                           "Bitte prüfe deine Internetverbindung und versuche es erneut.")
         if fp_failed:
             errors.append("Die Flatpak-Apps konnten nicht geprüft werden.")
@@ -748,7 +822,65 @@ class UpdaterService(QObject):
             if cur:
                 it["current"] = cur
 
+    def _check_apt(self) -> tuple[list[dict], bool]:
+        """Prüft System-Updates auf Debian/Ubuntu (apt list --upgradable)."""
+        apt_bin = which("apt") or which("apt-get")
+        if not apt_bin:
+            return [], True
+        try:
+            r = run([apt_bin, "list", "--upgradable"], timeout=180)
+        except Exception:  # noqa: BLE001
+            return [], True
+        if r.returncode not in (0, 100):
+            return [], True
+        return parse_apt_upgradable(r.stdout), False
+
+    def _check_pacman(self) -> tuple[list[dict], bool]:
+        """Prüft System-Updates auf Arch (checkupdates, pacman-contrib)."""
+        checkupdates = which("checkupdates")
+        if not checkupdates:
+            return [], True
+        try:
+            r = run([checkupdates], timeout=300)
+        except Exception:  # noqa: BLE001
+            return [], True
+        # checkupdates: 0 = Updates vorhanden, 2 = alles aktuell
+        if r.returncode not in (0, 2):
+            return [], True
+        return parse_pacman_updates(r.stdout), False
+
+    def _check_zypper(self) -> tuple[list[dict], bool]:
+        """Prüft System-Updates auf openSUSE (zypper, XML mit Text-Fallback)."""
+        zypper = which("zypper")
+        if not zypper:
+            return [], True
+        try:
+            r = run([zypper, "-x", "list-updates"], timeout=300)
+        except Exception:  # noqa: BLE001
+            return [], True
+        items = parse_zypper_updates(r.stdout)
+        if items:
+            return items, False
+        # zypper-Rückgabewerte: 0 = ok, 102/103 = keine Updates verfügbar
+        if r.returncode in (0, 102, 103):
+            return [], False
+        try:
+            r2 = run([zypper, "list-updates"], timeout=300)
+        except Exception:  # noqa: BLE001
+            return [], True
+        items2 = parse_zypper_updates(r2.stdout)
+        return items2, r2.returncode not in (0, 102, 103)
+
     def _check_dnf(self, refresh: bool = True) -> tuple[list[dict], bool]:
+        # Paketmanager je Distribution: Fedora/RHEL (dnf5), Debian/Ubuntu (apt),
+        # Arch (pacman/checkupdates), openSUSE (zypper). Ergebnisform bleibt gleich.
+        fam = distro_family()
+        if fam == "apt":
+            return self._check_apt()
+        if fam == "pacman":
+            return self._check_pacman()
+        if fam == "zypper":
+            return self._check_zypper()
         if not which("dnf5"):
             return [], True
         args = ["dnf5", "check-upgrade"] + (["--refresh"] if refresh else ["-C"])

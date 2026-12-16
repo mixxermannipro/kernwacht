@@ -18,6 +18,17 @@ PKG_SRC="$SRC/src/kernwacht"
 
 echo "Kernwacht wird installiert …"
 
+# Distribution anzeigen + systemd-Hinweis (Kernwacht läuft auf jeder
+# systemd-Distribution: Fedora, Debian/Ubuntu, Arch, openSUSE, ...)
+if [[ -r /etc/os-release ]]; then
+  # shellcheck disable=SC1091
+  . /etc/os-release 2>/dev/null || true
+  [[ -n "${PRETTY_NAME:-}" ]] && echo "Distribution: $PRETTY_NAME"
+fi
+if ! command -v systemctl >/dev/null 2>&1; then
+  echo "Hinweis: Kernwacht braucht systemd für den Hintergrund-Check. Ohne systemd läuft nur die Oberfläche." >&2
+fi
+
 # 1) App-Kopie (das vorhandene .venv bleibt erhalten – schnell und offline-tauglich)
 mkdir -p "$APP_DIR"
 rm -rf "$APP_DIR/kernwacht"
@@ -39,7 +50,15 @@ if ! "$PY_BIN" -c "import PySide6.QtQml" >/dev/null 2>&1; then
   VENV_DIR="$APP_DIR/.venv"
   if [[ ! -x "$VENV_DIR/bin/python" ]] || ! "$VENV_DIR/bin/python" -c "import PySide6.QtQml" >/dev/null 2>&1; then
     echo "System-PySide6 fehlt – richte lokales App-Venv ein …"
-    "$PY_BIN" -m venv --system-site-packages "$VENV_DIR"
+    if ! "$PY_BIN" -m venv --system-site-packages "$VENV_DIR" 2>/dev/null; then
+      echo "Fehler: Das Python-Venv (abgeschottete Python-Umgebung) konnte nicht angelegt werden." >&2
+      echo "Bitte installiere die Python-Werkzeuge deiner Distribution nach und starte erneut:" >&2
+      echo "  Debian/Ubuntu: sudo apt install python3-venv python3-pip" >&2
+      echo "  Arch Linux:    sudo pacman -S python" >&2
+      echo "  openSUSE:      sudo zypper install python3" >&2
+      echo "  Fedora:        sudo dnf install python3" >&2
+      exit 1
+    fi
     "$VENV_DIR/bin/pip" install --quiet PySide6-Essentials
   fi
 fi

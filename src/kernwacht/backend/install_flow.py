@@ -26,12 +26,16 @@ from .standalone import (valid_antigravity_build,
                                    valid_version_string,
                                    valid_zsync_path)
 from .privileged_helper import PrivilegedRunner
-from .util import (HOME, append_update_log, tool_binary, valid_cargo_crate,
+from .util import (HOME, append_update_log, distro_family, tool_binary,
+                   valid_cargo_crate,
                    valid_npm_package, valid_rustup_target)
 
 # Freundliche Beschriftungen für die Anzeige (keine Subkommando-Namen im Haupt-UI)
 _HELPER_LABELS = {
     "dnf-upgrade": "Installiere System-Updates …",
+    "apt-upgrade": "Installiere System-Updates …",
+    "pacman-upgrade": "Installiere System-Updates …",
+    "zypper-upgrade": "Installiere System-Updates …",
     "dnf-install": "Installiere App …",
     "dnf-remove": "Entferne App …",
     "dnf-autoremove": "Räume ungenutzte Pakete auf …",
@@ -222,8 +226,17 @@ class InstallController(QObject):
             return
         kind, payload = self._queue.pop(0)
         if kind == "dnf":
-            pkgs = payload or []
-            self._start_helper("dnf-upgrade", [str(p) for p in pkgs])
+            pkgs = [str(p) for p in (payload or [])]
+            fam = distro_family()
+            if fam == "apt":
+                self._start_helper("apt-upgrade", pkgs)
+            elif fam == "pacman":
+                # Arch verlangt immer das vollständige -Syu (keine Teil-Upgrades)
+                self._start_helper("pacman-upgrade", [])
+            elif fam == "zypper":
+                self._start_helper("zypper-upgrade", pkgs)
+            else:
+                self._start_helper("dnf-upgrade", pkgs)
         elif kind == "dnf_install":
             pkgs = payload or []
             self._start_helper("dnf-install", [str(p) for p in pkgs])
@@ -555,6 +568,9 @@ class InstallController(QObject):
             counts = {
                 "dnf": "Systempakete",
                 "dnf-upgrade": "Systempakete",
+                "apt-upgrade": "Systempakete",
+                "pacman-upgrade": "Systempakete",
+                "zypper-upgrade": "Systempakete",
                 "dnf-install": "App installiert",
                 "flatpak_user": "Apps",
                 "flatpak_user_one": "Apps",

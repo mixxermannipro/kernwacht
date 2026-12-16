@@ -146,6 +146,28 @@ case "$cmd" in
     rm -rf "$stage_root"
     echo "OpenWhispr $version wurde installiert."
     ;;
+  apt-upgrade)
+    [[ $# -ge 1 ]] || usage
+    for a in "$@"; do
+      valid_pkg "$a" || { echo "Ungültiger Paketname." >&2; exit 2; }
+    done
+    require_action update
+    apt-get update || true
+    exec apt-get install -y --only-upgrade "$@"
+    ;;
+  pacman-upgrade)
+    [[ $# -eq 0 ]] || usage
+    require_action update
+    exec pacman -Syu --noconfirm
+    ;;
+  zypper-upgrade)
+    [[ $# -ge 1 ]] || usage
+    for a in "$@"; do
+      valid_pkg "$a" || { echo "Ungültiger Paketname." >&2; exit 2; }
+    done
+    require_action update
+    exec zypper update -y "$@"
+    ;;
   journal-vacuum)
     [[ $# -eq 0 ]] || usage
     require_action manage

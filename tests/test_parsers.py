@@ -468,3 +468,90 @@ def test_parse_journal_size():
     assert parse_journal_size("Archived and active journals take up 512.0M in the file system.") == int(512.0 * 1024**2)
     assert parse_journal_size("100B") == 100
     assert parse_journal_size("nichts") is None
+
+# ------------------------------------------------------- Multi-Distro --
+
+def test_parse_apt_upgradable():
+    from kernwacht.backend.updater import parse_apt_upgradable
+
+    out = (
+        "Listing... Done\n"
+        "firefox/noble-updates 136.0-2 amd64 [upgradable from: 136.0-1]\n"
+        "g++-13/noble 13.2.0-6ubuntu1 amd64 [upgradable from: 13.2.0-5ubuntu1]\n"
+        "ohne-format-zeile\n"
+        "libfoo/noble 1:2.0-1 arm64\n"
+    )
+    items = parse_apt_upgradable(out)
+    assert [(i["name"], i["current"], i["version"]) for i in items] == [
+        ("firefox", "136.0-1", "136.0-2"),
+        ("g++-13", "13.2.0-5ubuntu1", "13.2.0-6ubuntu1"),
+        ("libfoo", "", "1:2.0-1"),
+    ]
+    assert all(i["source"] == "apt" for i in items)
+    assert parse_apt_upgradable("") == []
+
+
+def test_parse_pacman_updates():
+    from kernwacht.backend.updater import parse_pacman_updates
+
+    out = (
+        "core/linux 6.9.1.arch1-1 -> 6.9.2.arch1-1\n"
+        "extra/firefox 136.0-1 -> 136.0.1-1\n"
+        "keine-update-zeile\n"
+    )
+    items = parse_pacman_updates(out)
+    assert [(i["name"], i["current"], i["version"]) for i in items] == [
+        ("linux", "6.9.1.arch1-1", "6.9.2.arch1-1"),
+        ("firefox", "136.0-1", "136.0.1-1"),
+    ]
+    assert parse_pacman_updates("") == []
+
+
+def test_parse_zypper_updates_xml_and_text():
+    from kernwacht.backend.updater import parse_zypper_updates
+
+    xml = (
+        '<update-list>'
+        '<update name="kernel-default" version="6.11.3-1.1" arch="x86_64"'
+        ' current-version="6.11.2-1.1"/>'
+        '<update name="firefox" version="136.0-15.1" arch="x86_64"/>'
+        '</update-list>'
+    )
+    items = parse_zypper_updates(xml)
+    assert [(i["name"], i["current"], i["version"]) for i in items] == [
+        ("kernel-default", "6.11.2-1.1", "6.11.3-1.1"),
+        ("firefox", "", "136.0-15.1"),
+    ]
+
+    text = (
+        "Repository | Name | Version | Arch | ..." + "\n"
+        "v          | kernel-default | 6.11.3-1.1 | x86_64\n"
+        "v          | firefox | 136.0-15.1 | x86_64\n"
+        "The following packages have updates:\n"
+    )
+    items2 = parse_zypper_updates(text)
+    assert [i["name"] for i in items2] == ["kernel-default", "firefox"]
+    assert parse_zypper_updates("") == []
+
+
+def test_distro_family_from_os_release():
+    from kernwacht.backend.util import distro_family_from_os_release, parse_os_release
+
+    fedora = 'NAME="Fedora Linux"\nID=fedora\nVERSION_ID=42\n'
+    assert distro_family_from_os_release(fedora) == "dnf"
+    ubuntu = 'NAME="Ubuntu"\nID=ubuntu\nID_LIKE=debian\n'
+    assert distro_family_from_os_release(ubuntu) == "apt"
+    debian = 'NAME="Debian GNU/Linux"\nID=debian\n'
+    assert distro_family_from_os_release(debian) == "apt"
+    arch = 'NAME="Arch Linux"\nID=arch\n'
+    assert distro_family_from_os_release(arch) == "pacman"
+    manjaro = 'NAME="Manjaro Linux"\nID=manjaro\nID_LIKE=arch\n'
+    assert distro_family_from_os_release(manjaro) == "pacman"
+    tumbleweed = 'NAME="openSUSE Tumbleweed"\nID="opensuse-tumbleweed"\nID_LIKE="suse opensuse"\n'
+    assert distro_family_from_os_release(tumbleweed) == "zypper"
+    centos = 'NAME="CentOS Stream"\nID="centos"\nID_LIKE="rhel fedora"\n'
+    assert distro_family_from_os_release(centos) == "dnf"
+    alpine = 'NAME="Alpine Linux"\nID=alpine\n'
+    assert distro_family_from_os_release(alpine) == "unknown"
+    assert parse_os_release('PRETTY_NAME="Fedora Linux 42"\nID=fedora\n') == {
+        "PRETTY_NAME": "Fedora Linux 42", "ID": "fedora"}

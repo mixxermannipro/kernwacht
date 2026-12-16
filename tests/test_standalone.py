@@ -579,3 +579,48 @@ def test_install_llama_artifacts_layout(tmp_path):
     assert link.is_symlink()
     assert link.resolve() == (lib_dir / "llama-server").resolve()
     assert (bin_dir / "llama-cli").is_symlink()
+
+
+def test_system_check_dispatches_by_distro(monkeypatch):
+    from kernwacht.backend import updater as upd
+    from kernwacht.backend.updater import UpdaterService
+
+    fake = type("R", (), {})()
+    fake.stdout = (
+        "Listing... Done\n"
+        "firefox/noble-updates 136.0-2 amd64 [upgradable from: 136.0-1]\n")
+    fake.stderr = ""
+    fake.returncode = 0
+    monkeypatch.setattr(upd, "distro_family", lambda: "apt")
+    monkeypatch.setattr(upd, "which", lambda name: "/usr/bin/apt" if name == "apt" else None)
+    monkeypatch.setattr(upd, "run", lambda *a, **k: fake)
+
+    svc = UpdaterService.__new__(UpdaterService)
+    items, failed = svc._check_dnf(refresh=False)
+    assert failed is False
+    assert [(i["name"], i["version"]) for i in items] == [("firefox", "136.0-2")]
+
+
+def test_install_controller_system_dispatch(qapp, monkeypatch):
+    from kernwacht.backend import install_flow as flow
+    from kernwacht.backend.install_flow import InstallController
+
+    ctrl = InstallController()
+    calls = []
+    ctrl._helper.start = lambda sub, args=None: calls.append((sub, list(args or []))) or True
+    ctrl._helper.isRunning = lambda: True
+    for fam, expect_sub, expect_args in [
+        ("apt", "apt-upgrade", ["firefox"]),
+        ("pacman", "pacman-upgrade", []),
+        ("zypper", "zypper-upgrade", ["firefox"]),
+        ("dnf", "dnf-upgrade", ["firefox"]),
+    ]:
+        monkeypatch.setattr(flow, "distro_family", lambda f=fam: f)
+        ctrl._busy = True
+        ctrl._queue = [("dnf", ["firefox"])]
+        ctrl._results = {"ok": 0, "failed": [], "kind": "updates"}
+        ctrl._runner_kind = ""
+        ctrl._active_helper_cmd = ""
+        ctrl._next()
+        assert calls[-1] == (expect_sub, expect_args), fam
+        ctrl._active_helper_cmd = ""

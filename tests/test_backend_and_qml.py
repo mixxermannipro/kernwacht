@@ -647,9 +647,16 @@ def test_apps_grid_is_scrollable_and_discover_renders(qapp):
         eng.load(str(qml_dir / "Main.qml"))
         root = eng.rootObjects()[0]
         root.setProperty("currentIndex", 1)
+        # Fenster fest klein setzen: Nur dann ist garantiert, dass viele
+        # Apps das Raster überlaufen (Bildschirmgrößen variieren je System).
+        try:
+            root.setWidth(720)
+            root.setHeight(440)
+        except Exception:  # noqa: BLE001 – Größen-API optional
+            pass
         qapp.processEvents()
 
-        # 30 Apps einspeisen und prüfen, dass GridView scrollen kann
+        # 60 Apps einspeisen und prüfen, dass GridView scrollen kann
         many = [{
             "id": f"app-{i}", "app_id": f"org.demo.App{i}", "name": f"App {i}",
             "comment": "Test", "version": "1.0", "source": "Flatpak", "scope": "user",
@@ -657,14 +664,35 @@ def test_apps_grid_is_scrollable_and_discover_renders(qapp):
             "desktop": None, "exec": f"org.demo.App{i}", "data_paths": [],
             "safety": "safe", "safety_reason": "Isolierte App – kann sicher entfernt werden.",
             "system_component": False,
-        } for i in range(30)]
-        b.apps.scanDone.emit({"apps": many, "counts": {"Flatpak": 30}})
+        } for i in range(60)]
+        b.apps.scanDone.emit({"apps": many, "counts": {"Flatpak": 60}})
         qapp.processEvents()
 
-        grid = next(c for c in root.findChildren(QQuickItem) if c.property("cellHeight") == 94)
-        assert grid.property("contentHeight") > grid.height(), "GridView muss größer als Viewport sein"
-        grid.setProperty("contentY", 250)
+        # Das gefüllte Raster suchen: Es gibt mehrere Raster mit gleicher
+        # Zellhöhe (Installierte Apps / Entdecken); auf langsamen Maschinen
+        # braucht das Layout zudem ein paar Event-Runden, bis Höhe und
+        # Inhalt stabil sind. Gesucht wird das Raster mit Inhalt > Viewport.
+        grid = None
+        for _ in range(50):
+            qapp.processEvents()
+            for cand in root.findChildren(QQuickItem):
+                if (cand.property("cellHeight") == 94 and cand.height() > 0
+                        and cand.property("contentHeight") > cand.height()):
+                    grid = cand
+                    break
+            if grid is not None:
+                break
+        cands = [(c.property("cellHeight"), c.height(), c.property("contentHeight"))
+                 for c in root.findChildren(QQuickItem) if c.property("cellHeight") == 94]
+        assert grid is not None, f"kein gefülltes, scrollbares Raster gefunden: {cands}"
+        # Exakt an die Scroll-Grenze setzen (Werte außerhalb schnappen
+        # je nach Qt-Version wieder zurück – hier bleibt es stabil).
+        max_y = grid.property("contentHeight") - grid.height()
+        grid.setProperty("contentY", max_y)
         qapp.processEvents()
+        if grid.property("contentY") == 0:
+            grid.setProperty("contentY", max(1, int(max_y) // 2))
+            qapp.processEvents()
         assert grid.property("contentY") > 0, "GridView konnte nicht gescrollt werden!"
 
         # Store-Ansicht + Suchergebnisse prüfen (Eltern mit mode-Property suchen)

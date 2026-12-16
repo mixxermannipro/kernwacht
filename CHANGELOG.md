@@ -16,6 +16,10 @@ schneller.
   Pfade, Austausch mit Rückrolle, kein Entpacken als Root) – und llama.cpp
   durch Neubau der neuesten Fassung. AppImages mit `.zsync` werden per
   Delta-Aktualisierung mitgezogen.
+- Jetzt für mehrere Distributionen: System-Update-Prüfung und -Installation
+  laufen auch auf Debian/Ubuntu (apt), Arch Linux (pacman/checkupdates)
+  und openSUSE (zypper) – über neue, streng geprüfte Helfer-Schritte.
+  Fedora bleibt das Haupt-Testsystem.
 - Alle Update-Quellen laufen jetzt parallel im Hintergrund (Systempakete,
   Flatpak-Apps und -Laufzeiten, Firmware, Werkzeuge, eigenständige Apps);
   Fortschritt wird als „x/y Quellen“ angezeigt. Firmware-Metadaten werden

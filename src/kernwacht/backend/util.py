@@ -108,6 +108,77 @@ def valid_flatpak_ref(ref: str) -> bool:
         r"^$|^[A-Za-z0-9][A-Za-z0-9._-]*(\.[A-Za-z0-9._-]+)*(/[A-Za-z0-9._-]+)*$", ref))
 
 
+_PM_FAMILIES = (
+    ("apt", {"debian", "ubuntu", "mint", "pop", "elementary", "neon", "kubuntu",
+             "xubuntu", "lubuntu", "zorin", "mx"}),
+    ("pacman", {"arch", "manjaro", "endeavouros", "garuda", "cachyos", "artix"}),
+    ("zypper", {"opensuse", "opensuse-leap", "opensuse-tumbleweed", "sles",
+                "sled", "suse"}),
+    ("dnf", {"fedora", "rhel", "centos", "rocky", "almalinux", "alma", "ol", "amzn"}),
+)
+
+PM_LABELS = {
+    "dnf": "Fedora",
+    "apt": "Debian/Ubuntu",
+    "pacman": "Arch Linux",
+    "zypper": "openSUSE",
+    "unknown": "deinem System",
+}
+
+
+def parse_os_release(text: str) -> dict:
+    """Liest KEY=VALUE-Zeilen aus /etc/os-release (ohne Auswertung)."""
+    data: dict[str, str] = {}
+    for line in (text or "").splitlines():
+        s = line.strip()
+        if not s or s.startswith("#") or "=" not in s:
+            continue
+        key, value = s.split("=", 1)
+        data[key.strip()] = value.strip().strip('"').strip("'")
+    return data
+
+
+def distro_family_from_os_release(text: str) -> str:
+    """Ordnet os-release-Text einer Paketmanager-Familie zu.
+
+    Rückgabe: "dnf" | "apt" | "pacman" | "zypper" | "unknown".
+    Geprüft werden ID und ID_LIKE (z. B. Ubuntu mit ID_LIKE=debian).
+    """
+    info = parse_os_release(text)
+    tokens: list[str] = []
+    for key in ("ID", "ID_LIKE"):
+        tokens += [tok.lower() for tok in info.get(key, "").split()]
+    for family, names in _PM_FAMILIES:
+        if any(tok in names for tok in tokens):
+            return family
+    return "unknown"
+
+
+def _read_os_release() -> dict:
+    try:
+        return parse_os_release(
+            Path("/etc/os-release").read_text(encoding="utf-8", errors="replace"))
+    except OSError:
+        return {}
+
+
+def distro_family() -> str:
+    """Paketmanager-Familie dieser Distribution (siehe distro_family_from_os_release)."""
+    return distro_family_from_os_release(
+        Path("/etc/os-release").read_text(encoding="utf-8", errors="replace")
+    ) if Path("/etc/os-release").is_file() else "unknown"
+
+
+def distro_pretty_name() -> str:
+    """Anzeigename der Distribution (PRETTY_NAME aus /etc/os-release)."""
+    return _read_os_release().get("PRETTY_NAME") or "Linux"
+
+
+def system_pm_label() -> str:
+    """Freundlicher Name der Paketquelle für Fehlermeldungen."""
+    return PM_LABELS.get(distro_family(), "deinem System")
+
+
 def run(cmd: list[str], timeout: int = 120, cwd: str | None = None,
         env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
     """Subprocess OHNE Shell (keine Injection möglich).

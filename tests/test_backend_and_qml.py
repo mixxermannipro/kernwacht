@@ -661,15 +661,21 @@ def test_apps_grid_is_scrollable_and_discover_renders(qapp):
         b.apps.scanDone.emit({"apps": many, "counts": {"Flatpak": 30}})
         qapp.processEvents()
 
-        grid = next(c for c in root.findChildren(QQuickItem) if c.property("cellHeight") == 94)
-        # Layout abwarten: Auf langsamen Maschinen braucht das Raster ein
-        # paar Event-Runden, bis Höhe und Inhalt stabil sind (sonst misst
-        # man mit veralteten Werten und der Scroll-Wert schnappt zurück).
-        for _ in range(30):
+        # Das gefüllte Raster suchen: Es gibt mehrere Raster mit gleicher
+        # Zellhöhe (Installierte Apps / Entdecken); auf langsamen Maschinen
+        # braucht das Layout zudem ein paar Event-Runden, bis Höhe und
+        # Inhalt stabil sind. Gesucht wird das Raster mit Inhalt > Viewport.
+        grid = None
+        for _ in range(50):
             qapp.processEvents()
-            if grid.height() > 0 and grid.property("contentHeight") > grid.height():
+            for cand in root.findChildren(QQuickItem):
+                if (cand.property("cellHeight") == 94 and cand.height() > 0
+                        and cand.property("contentHeight") > cand.height()):
+                    grid = cand
+                    break
+            if grid is not None:
                 break
-        assert grid.property("contentHeight") > grid.height(), "GridView muss größer als Viewport sein"
+        assert grid is not None, "kein gefülltes, scrollbares Raster gefunden"
         # Exakt an die Scroll-Grenze setzen (Werte außerhalb schnappen
         # je nach Qt-Version wieder zurück – hier bleibt es stabil).
         max_y = grid.property("contentHeight") - grid.height()

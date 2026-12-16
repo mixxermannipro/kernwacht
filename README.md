@@ -6,9 +6,11 @@ Kernwacht ist eine native Desktop-App für Fedora mit KDE Plasma 6. Sie bündelt
 die vier täglichen Systemaufgaben in einer klaren Oberfläche – ohne Electron,
 ohne WebView und ohne dauerhaft laufenden Hintergrunddienst.
 
-- **Updates** (Startseite) – Systempakete (DNF5), Flatpak-Apps und
-  Geräte-Firmware prüfen, auswählen und installieren. Mit Verlauf und
-  Neustart-Hinweis.
+- **Updates** (Startseite) – prüft alle üblichen Update-Wege an einem Ort:
+  Systempakete (DNF5), Flatpak-Apps und -Laufzeiten, Geräte-Firmware,
+  global installierte npm- und Cargo-Werkzeuge sowie rustup-Toolchains.
+  Gefundene AppImages werden als manuell zu prüfende Programme mit Pfad
+  angezeigt. Alles ist frei auswählbar; mit Verlauf und Neustart-Hinweis.
 - **Apps** – Installierte Programme öffnen, aktualisieren oder entfernen und
   neue Apps aus Flathub und den Fedora-Quellen entdecken.
 - **Task-Manager** – Prozessor, Arbeitsspeicher und Speicherplatz als
@@ -99,11 +101,40 @@ gelöscht werden.
 - **Lesende Vorgänge ohne Root.** Autostart-Umschalter schreiben nur
   Benutzer-Overrides nach `~/.config/autostart/`.
 - **Keine Telemetrie.** Kernwacht sendet keine Nutzungsdaten. Netzwerkzugriffe
-  entstehen nur durch die Paketverwaltung (DNF5, Flatpak, fwupd).
+  entstehen nur durch die Update-Prüfung und Paketverwaltung (DNF5, Flatpak,
+  fwupd, npm, Cargo/crates.io und rustup).
 
 Sicherheitslücken bitte nicht öffentlich als Issue melden, sondern über die
 GitHub Security Advisories des Projekts. Details stehen in
 [SECURITY.md](SECURITY.md).
+
+## Was Kernwacht bei Updates prüft
+
+- **Deine Apps** – Flatpak-Apps (Benutzer und System) sowie als App erkannte
+  Systempakete.
+- **Flatpak-Laufzeiten** – gemeinsame Bausteine wie Grafiktreiber und Designs;
+  sie lassen sich einzeln oder gesammelt aktualisieren.
+- **System & Sicherheit** – Fedora-Systempakete, Sicherheitshinweise werden
+  hervorgehoben. Dafür fragt das System nach dem Administratorpasswort.
+- **Werkzeuge & Entwicklung** – global installierte npm-Pakete, mit Cargo
+  installierte Werkzeuge und rustup-Toolchains. Sie werden ohne Passwort im
+  Benutzerordner aktualisiert; Cargo-Versionen werden mit crates.io
+  abgeglichen.
+- **AppImages** – haben keinen gemeinsamen Update-Dienst. Kernwacht zeigt sie
+  mit Pfad an und erklärt, dass du in der App nach Updates suchen oder die
+  neue Version beim Hersteller laden solltest. Es werden keine Updates
+  erfunden.
+- Fehlt ein optionales Werkzeug (z. B. npm oder rustup), wird es übersprungen
+  und in der Oberfläche genannt. Ein Fehler in einer Quelle blockiert die
+  anderen Quellen nicht.
+
+## Icons
+
+Kernwacht löst App-Symbole aus den installierten Icon-Themes auf, inklusive
+Flatpak-Kennungen, Laufzeit-Refs und Desktop-Verknüpfungen. Fehlt ein
+passendes Bild, erscheint ein generisches Symbol oder ein farbiges
+Anfangsbuchstaben-Badge – nie eine leere Fläche. Nach Theme- oder
+App-Installationen wird der Icon-Cache automatisch erneuert.
 
 ## Leistung
 

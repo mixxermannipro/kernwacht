@@ -1,6 +1,7 @@
 """Ultra-leichter Oneshot-Check für den systemd --user Timer.
 
-Liest nur: dnf5 check-upgrade, flatpak remote-ls --updates.
+Liest nur: dnf5 check-upgrade, flatpak remote-ls --updates (Apps + Laufzeiten)
+sowie die günstigen Benutzerwerkzeuge npm, Cargo und rustup.
 Beendet sich sofort danach. Benachrichtigt bei Bedarf per notify-send
 (ausschaltbar in den Einstellungen unter „Benachrichtigungen“).
 """
@@ -21,10 +22,12 @@ from kernwacht.backend.util import CONFIG_FILE, LAST_CHECK_FILE, load_json, save
 
 def main() -> int:
     svc = UpdaterService()
-    # Nur die billigen Quellen prüfen (kein Firmware-Check im Hintergrund)
+    # Nur die günstigen Quellen prüfen (kein Firmware-Check im Hintergrund)
     dnf_items, _ = svc._check_dnf(refresh=False)
     fp_items, _ = svc._check_flatpak()
-    total = len(dnf_items) + len(fp_items)
+    runtime_items, _ = svc._check_flatpak_runtimes()
+    tool_items, _skipped, _errors = svc._check_tools()
+    total = len(dnf_items) + len(fp_items) + len(runtime_items) + len(tool_items)
     save_json(LAST_CHECK_FILE, {"ts": int(time.time()), "total": total})
     cfg = load_json(CONFIG_FILE, {})
     if total > 0 and cfg.get("notifications", True) is not False:

@@ -42,6 +42,7 @@ class Backend(QObject):
     passwordlessStateChanged = Signal()
     passwordlessFinished = Signal(bool)
     iconsReadyChanged = Signal()
+    iconRevisionChanged = Signal()
     operationBusyChanged = Signal()
     navigateRequested = Signal(int)   # View-Wechsel durch UI-Aktionen (z. B. Insight-Karten)
 
@@ -65,6 +66,8 @@ class Backend(QObject):
     passwordlessEnabled = Property(bool, lambda self: _pw_enabled(), notify=passwordlessStateChanged)
     iconsReadyProp = Property(bool, lambda self: getattr(self, "_icons_ready", False), notify=iconsReadyChanged)
     iconsReady = iconsReadyProp
+    iconRevision = Property(int, lambda self: getattr(self, "_icon_revision", 0),
+                            notify=iconRevisionChanged)
     operationBusy = Property(bool, lambda self: bool(
         self._inst.busy or self._upd.checking or self._help.running), notify=operationBusyChanged)
 
@@ -85,6 +88,9 @@ class Backend(QObject):
         self._preview_task = None
         self._batch_preview_task = None
         self._icons_ready = False
+        self._icon_revision = 0
+        self._icon_refreshing = False
+        self._last_icon_theme = self.settings.value("theme") or "dark"
         self._help.finished.connect(self._on_helper_finished)
         self._help.runningChanged.connect(lambda _r: self.operationBusyChanged.emit())
         self._inst.busyChanged.connect(lambda _b: self.operationBusyChanged.emit())
@@ -109,7 +115,33 @@ class Backend(QObject):
     @Slot(object)
     def _on_icons_preloaded(self, _res=None) -> None:
         self._icons_ready = True
-        self.iconsReadyChanged.emit()
+        self._clear_icon_cache(emit_ready=True)
+
+    def _clear_icon_cache(self, emit_ready: bool = False) -> None:
+        self._icon_url_cache = {}
+        self._icon_revision = getattr(self, "_icon_revision", 0) + 1
+        if emit_ready:
+            self.iconsReadyChanged.emit()
+        self.iconRevisionChanged.emit()
+
+    @Slot()
+    def refreshIcons(self) -> None:
+        """Baut den Icon-Index im Hintergrund neu auf (z. B. nach App-Installation)."""
+        if getattr(self, "_icon_refreshing", False):
+            return
+        from .backend import icon_provider
+        from .backend.util import AsyncTask
+        self._icon_refreshing = True
+        task = AsyncTask(icon_provider.refresh)
+
+        def _done(_res=None):
+            self._icon_refreshing = False
+            self._clear_icon_cache(emit_ready=True)
+
+        task.signals.done.connect(_done)
+        task.signals.error.connect(_done)
+        self._icon_refresh_task = task
+        task.start()
 
     @Slot()
     def shutdown(self) -> None:
@@ -159,8 +191,12 @@ class Backend(QObject):
         url = ""
         try:
             path = icon_provider.resolve_icon(name or "", dark=bool(dark))
-            if not path and name != "application-x-executable":
-                path = icon_provider.resolve_icon("application-x-executable", dark=bool(dark))
+            if not path:
+                for generic in ("application-x-executable", "application-x-addon",
+                                "package-x-generic"):
+                    path = icon_provider.resolve_icon(generic, dark=bool(dark))
+                    if path:
+                        break
             if path:
                 url = QUrl.fromLocalFile(path).toString()
         except Exception:  # noqa: BLE001
@@ -175,6 +211,10 @@ class Backend(QObject):
     @Slot()
     def _on_settings_changed(self) -> None:
         self.monitor.setInterval(self.settings.refresh_ms)
+        theme = self.settings.value("theme") or "dark"
+        if theme != getattr(self, "_last_icon_theme", None):
+            self._last_icon_theme = theme
+            self._clear_icon_cache()
 
     @Slot(result=str)
     def version(self) -> str:

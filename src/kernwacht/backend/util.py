@@ -67,6 +67,9 @@ PROTECTED_PACKAGES = [
 ]
 
 _PKG_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
+_NPM_PACKAGE_RE = re.compile(r"^(?:@[A-Za-z0-9][A-Za-z0-9._-]*/)?[A-Za-z0-9][A-Za-z0-9._-]*$")
+_CARGO_CRATE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
+_RUSTUP_TARGET_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
 
 def to_py(obj):
@@ -81,6 +84,22 @@ def to_py(obj):
 def valid_pkg_name(name: str) -> bool:
     """Streng: nur erlaubte Zeichen, keine Shell-Metazeichen, keine Pfade."""
     return bool(_PKG_NAME_RE.match(name)) and ".." not in name and "/" not in name
+
+
+def valid_npm_package(name: str) -> bool:
+    """npm-Paketname inkl. optionalem @scope/, ohne Optionen oder Pfadtricks."""
+    return (isinstance(name, str) and len(name) <= 214 and ".." not in name
+            and bool(_NPM_PACKAGE_RE.match(name)))
+
+
+def valid_cargo_crate(name: str) -> bool:
+    """Cargo-Crate-Name: Buchstaben, Ziffern, Bindestrich, Unterstrich."""
+    return isinstance(name, str) and bool(_CARGO_CRATE_RE.match(name))
+
+
+def valid_rustup_target(name: str) -> bool:
+    """rustup-Ziel/Toolchain oder das feste Kommando 'rustup'."""
+    return isinstance(name, str) and bool(_RUSTUP_TARGET_RE.match(name))
 
 
 def valid_flatpak_ref(ref: str) -> bool:
@@ -142,6 +161,18 @@ def translate_error(text: str, code: int | None = None) -> str:
 
 def which(name: str) -> str | None:
     return shutil.which(name)
+
+
+def tool_binary(name: str) -> str | None:
+    """Findet Benutzerwerkzeuge auch dann, wenn der Desktop-PATH sie nicht enthält."""
+    found = which(name)
+    if found:
+        return found
+    for folder in (HOME / ".local/bin", HOME / ".local/node/bin", HOME / ".cargo/bin"):
+        p = folder / name
+        if p.is_file() and os.access(p, os.X_OK):
+            return str(p)
+    return None
 
 
 def ensure_dirs() -> None:

@@ -126,7 +126,10 @@ ColumnLayout {
                 root.toastRequested(hasFail ? "Aufräumen mit Teilfehlern beendet" : "Aufräumen abgeschlossen", hasFail)
                 backend.cleaner.sizes_async()
             }
-            if (res && res.kind === "app_install") backend.apps.scan_async()
+            if (res && res.kind === "app_install") {
+                backend.apps.scan_async()
+                backend.refreshIcons()
+            }
         }
     }
 

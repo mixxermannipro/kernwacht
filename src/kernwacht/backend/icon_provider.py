@@ -24,6 +24,32 @@ _PREFERRED_THEMES = ("hicolor", "breeze", "Adwaita", "AdwaitaLegacy")
 _PREFERRED_SIZES = ("scalable", "64x64", "64", "48x48", "48", "128x128", "128", "32x32", "32", "256x256", "256", "24", "22", "16x16", "16", "apps")
 _SIZE_RANK = {sz: idx for idx, sz in enumerate(_PREFERRED_SIZES)}
 
+# Bekannte Zuordnungen für Werkzeuge und Desktop-Verknüpfungen ohne eigenes Theme-Icon
+_ICON_ALIASES = {
+    "code": "vscode",
+    "com.microsoft.vscode": "vscode",
+    "com.microsoft.vscode.urlhandler": "vscode",
+}
+_TOOL_FALLBACKS = {
+    "npm": "package-x-generic",
+    "npx": "package-x-generic",
+    "cargo": "text-x-rust",
+    "cargo-audit": "text-x-rust",
+    "rustup": "text-x-rust",
+    "rustc": "text-x-rust",
+    "hermes": "utilities-terminal",
+}
+_RUNTIME_FALLBACKS = (
+    ("org.freedesktop.platform.gl", "video-display"),
+    ("org.freedesktop.platform.vulkanlayer", "applications-graphics"),
+    ("org.freedesktop.platform", "application-x-addon"),
+    ("org.freedesktop.sdk", "applications-development"),
+    ("org.freedesktop.appstream", "system-software-install"),
+    ("org.gtk.gtk3theme", "preferences-desktop-theme"),
+    ("org.kde.platform", "applications-development"),
+    ("org.kde.sdk", "applications-development"),
+)
+
 _INDEX: dict[str, str] | None = None
 _INDEX_DARK: dict[str, str] | None = None
 
@@ -128,26 +154,109 @@ def preload() -> None:
         _INDEX_DARK = _build_index(prefer_dark=True)
 
 
+def refresh() -> None:
+    """Baut die Icon-Indizes neu auf (z. B. nach Theme-/App-Installation)."""
+    global _INDEX, _INDEX_DARK
+    light = _build_index(prefer_dark=False)
+    dark = _build_index(prefer_dark=True)
+    _INDEX = light
+    _INDEX_DARK = dark
+
+
 def icons_ready() -> bool:
     return _INDEX is not None
+
+
+def normalize_icon_name(name: str) -> str:
+    """Bringt Icon-Namen, Flatpak-Refs, Runtime-IDs und Desktop-Namen auf einen Nenner."""
+    raw = (name or "").strip().strip('"\'') if isinstance(name, str) else ""
+    if not raw:
+        return ""
+    if raw.startswith("file://"):
+        raw = raw[7:]
+    absolute = Path(raw)
+    if absolute.is_absolute() or raw.startswith("/"):
+        return raw
+    # "runtime/org.foo.Bar/x86_64/stable" oder "org.foo.Bar/x86_64/stable"
+    if raw.startswith(("runtime/", "app/")):
+        parts = raw.split("/")
+        if len(parts) > 1:
+            raw = parts[1]
+    elif "/" in raw:
+        raw = raw.split("/", 1)[0]
+    if raw.endswith(".desktop"):
+        raw = Path(raw).stem
+    elif Path(raw).suffix in _ICON_EXTS:
+        raw = Path(raw).stem
+    return raw
+
+
+def _fallback_icon_for(name: str) -> str:
+    low = (name or "").lower()
+    if not low:
+        return ""
+    alias = _ICON_ALIASES.get(low)
+    if alias:
+        return alias
+    if low in _TOOL_FALLBACKS:
+        return _TOOL_FALLBACKS[low]
+    for prefix, fallback in _RUNTIME_FALLBACKS:
+        if low == prefix or low.startswith(prefix + "."):
+            return fallback
+    if low.startswith(("runtime.", "app.")):
+        return "application-x-addon"
+    return ""
+
+
+def _candidate_names(name: str) -> list[str]:
+    raw = (name or "").strip().strip('"\'') if isinstance(name, str) else ""
+    if raw.startswith("file://"):
+        raw = raw[7:]
+    if raw and (raw.startswith("/") or Path(raw).is_absolute()):
+        return [raw]
+    norm = normalize_icon_name(name)
+    if not norm:
+        return []
+    out = [norm]
+    # org.mozilla.firefox → firefox als zusätzlicher Versuch, falls kein ID-Icon da ist
+    if "." in norm and "/" not in norm and norm.startswith(("org.", "com.", "io.", "net.", "app.")):
+        tail = norm.rsplit(".", 1)[-1]
+        if tail and tail not in out:
+            out.append(tail)
+    alias = _ICON_ALIASES.get(norm.lower())
+    if alias and alias not in out:
+        out.append(alias)
+    return out
 
 
 def resolve_icon(name: str, dark: bool = False) -> str | None:
     """Gibt den besten Dateipfad für einen Icon-Namen zurück (oder None)."""
     global _INDEX, _INDEX_DARK
-    if not name:
+    if not name or not isinstance(name, str):
         return None
-    p = Path(name)
-    if p.is_absolute() and p.exists():
+    raw = name.strip().strip('"\'')
+    if raw.startswith("file://"):
+        raw = raw[7:]
+    p = Path(raw)
+    if p.is_absolute() and p.is_file():
         return str(p)
-    stem = p.stem if p.suffix in _ICON_EXTS else name
     if dark:
         if _INDEX_DARK is None:
             _INDEX_DARK = _build_index(prefer_dark=True)
-        return _INDEX_DARK.get(stem) or _INDEX_DARK.get(name)
-    if _INDEX is None:
-        _INDEX = _build_index(prefer_dark=False)
-    return _INDEX.get(stem) or _INDEX.get(name)
+        index = _INDEX_DARK
+    else:
+        if _INDEX is None:
+            _INDEX = _build_index(prefer_dark=False)
+        index = _INDEX
+    for cand in _candidate_names(name):
+        found = index.get(cand)
+        if found:
+            return found
+    norm = normalize_icon_name(name)
+    fallback = _fallback_icon_for(norm)
+    if fallback and fallback != norm:
+        return index.get(fallback)
+    return None
 
 
 def qicon_for(name: str) -> QIcon:

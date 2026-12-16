@@ -15,7 +15,8 @@ from PySide6.QtCore import QObject, Property, Signal, Slot
 
 from .process_runner import UserRunner
 from .privileged_helper import PrivilegedRunner
-from .util import HOME, append_update_log
+from .util import (HOME, append_update_log, tool_binary, valid_cargo_crate,
+                   valid_npm_package, valid_rustup_target)
 
 # Freundliche Beschriftungen für die Anzeige (keine Subkommando-Namen im Haupt-UI)
 _HELPER_LABELS = {
@@ -61,6 +62,7 @@ class InstallController(QObject):
         self._results = {"ok": 0, "failed": [], "kind": "updates"}
         self._job_kind = "updates"
         self._active_helper_cmd = ""
+        self._runner_kind = ""
         self._result_data: dict = {}
 
     def _get_busy(self) -> bool:
@@ -239,6 +241,51 @@ class InstallController(QObject):
                 self._start_helper("flatpak-update-one-system", [app_id])
             else:
                 self._next()
+        elif kind == "npm_update_one":
+            name = str((payload or {}).get("name", ""))
+            exe = tool_binary("npm")
+            if valid_npm_package(name) and exe:
+                self._runner_kind = kind
+                if not self._runner.start(exe, ["install", "-g", "--no-fund", "--no-audit",
+                                               f"{name}@latest"],
+                                          f"Aktualisiere npm-Werkzeug {name} …"):
+                    self._runner_kind = ""
+                    self._record(kind, False)
+                    self._next()
+            else:
+                self.log.emit(f"npm-Werkzeug nicht verfügbar oder ungültig: {name}")
+                self._record(kind, False)
+                self._next()
+        elif kind == "cargo_update_one":
+            name = str((payload or {}).get("name", ""))
+            exe = tool_binary("cargo")
+            if valid_cargo_crate(name) and exe:
+                self._runner_kind = kind
+                if not self._runner.start(exe, ["install", "--force", name],
+                                          f"Aktualisiere Cargo-Werkzeug {name} …"):
+                    self._runner_kind = ""
+                    self._record(kind, False)
+                    self._next()
+            else:
+                self.log.emit(f"Cargo-Werkzeug nicht verfügbar oder ungültig: {name}")
+                self._record(kind, False)
+                self._next()
+        elif kind == "rustup_update_one":
+            name = str((payload or {}).get("name", ""))
+            exe = tool_binary("rustup")
+            if valid_rustup_target(name) and exe:
+                args = ["self", "update"] if name == "rustup" else ["update", name]
+                label = ("Aktualisiere rustup …" if name == "rustup"
+                         else f"Aktualisiere Rust-Toolchain {name} …")
+                self._runner_kind = kind
+                if not self._runner.start(exe, args, label):
+                    self._runner_kind = ""
+                    self._record(kind, False)
+                    self._next()
+            else:
+                self.log.emit(f"rustup nicht verfügbar oder ungültiges Ziel: {name}")
+                self._record(kind, False)
+                self._next()
         elif kind == "firmware":
             self._start_helper("fwupd-update", [])
         elif kind == "firmware_one":
@@ -338,6 +385,12 @@ class InstallController(QObject):
             self._rm_next()
             return
         ok = code == 0
+        if getattr(self, "_runner_kind", ""):
+            key = self._runner_kind
+            self._runner_kind = ""
+            self._record(key, ok)
+            self._next()
+            return
         if label.startswith("Entferne App"):
             key = "flatpak_uninstall"
         elif label.startswith("Installiere App"):
@@ -368,6 +421,9 @@ class InstallController(QObject):
                 "firmware_one": "Firmware",
                 "fwupd-update": "Firmware",
                 "fwupd-update-one": "Firmware",
+                "npm_update_one": "npm-Werkzeuge",
+                "cargo_update_one": "Cargo-Werkzeuge",
+                "rustup_update_one": "Rust-Toolchains",
             }
             if kind in counts:
                 append_update_log({"source": counts[kind], "count": 1})

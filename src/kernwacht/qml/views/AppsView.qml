@@ -164,6 +164,7 @@ ColumnLayout {
                     hasFail ? "Deinstallation mit Teilfehlern beendet" : "App erfolgreich entfernt",
                     hasFail)
                 backend.apps.scan_async()
+                backend.refreshIcons()
             } else if (res.kind === "app_install") {
                 var okInstall = !(res.failed && res.failed.length > 0)
                 root.installingAppId = ""
@@ -177,6 +178,7 @@ ColumnLayout {
                     okInstall ? "App erfolgreich installiert" : "Installation fehlgeschlagen",
                     !okInstall)
                 backend.apps.scan_async()
+                backend.refreshIcons()
                 if (root.storeQuery.trim().length >= 2)
                     backend.apps.search_store_async(root.storeQuery.trim())
                 else if (root.mode === "discover")
@@ -514,6 +516,16 @@ ColumnLayout {
             font.family: Theme.fontFamily
             font.pixelSize: 12
             color: Theme.textSecondary
+        }
+
+        Text {
+            Layout.fillWidth: true
+            visible: root.mode === "installed"
+            text: "Tipp: Rechtsklick auf eine App zeigt alle Aktionen. Mit „Auswählen“ kannst du mehrere Apps gleichzeitig entfernen – geschützte Systemkomponenten bleiben dabei außen vor."
+            font.family: Theme.fontFamily
+            font.pixelSize: 12
+            color: Theme.textSecondary
+            wrapMode: Text.WordWrap
         }
     }
 

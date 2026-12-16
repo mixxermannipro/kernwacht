@@ -2,9 +2,11 @@
 
 Quellen:
   1. DNF5-Systempakete (mit Klartext-Kategorien, JSON mit Text-Fallback)
-  2. Flatpaks (Benutzer + System)
+  2. Flatpaks: Benutzer- und System-Apps sowie Laufzeiten (Runtimes)
   3. Geräte-Firmware (fwupd/LVFS)
-Lesende Prüfungen laufen ohne Root; Installation über pkexec-Helper.
+  4. Benutzerwerkzeuge: npm global, Cargo-Installationen, rustup-Toolchains
+  5. AppImages werden gefunden und als manuell zu prüfende Programme erklärt
+Lesende Prüfungen laufen ohne Root; Systemänderungen über pkexec-Helper.
 Alle Kommandos laufen mit LC_ALL=C.UTF-8 (siehe util.run), damit deutsche
 System-Locales niemals Parser brechen.
 """
@@ -14,12 +16,18 @@ import configparser
 import json
 import os
 import re
+import shlex
 import time
+import urllib.error
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from .util import (LAST_CHECK_FILE, Property, QObject, Signal, Slot,
-                   append_update_log, run, save_json, translate_error,
-                   valid_pkg_name, which)
+                   append_update_log, run, save_json, tool_binary,
+                   translate_error, valid_cargo_crate, valid_flatpak_ref,
+                   valid_npm_package, valid_pkg_name, valid_rustup_target,
+                   which)
 
 HOME = Path.home()
 
@@ -181,6 +189,216 @@ def parse_flatpak_list(text: str) -> list[dict]:
     return items
 
 
+def parse_flatpak_runtime_list(text: str) -> list[dict]:
+    """`flatpak remote-ls --runtime ... --columns=ref,application,name,version,origin`."""
+    items = []
+    for line in text.splitlines():
+        f = line.split("\t")
+        if len(f) < 2:
+            continue
+        ref = f[0].strip()
+        if not ref or "/" not in ref or not valid_flatpak_ref(ref):
+            continue
+        app_id = f[1].strip() or ref.split("/", 1)[0]
+        items.append({
+            "ref": ref,
+            "app_id": app_id,
+            "name": f[2].strip() if len(f) > 2 and f[2].strip() else app_id,
+            "version": f[3].strip() if len(f) > 3 else "",
+            "origin": f[4].strip() if len(f) > 4 else "",
+        })
+    return items
+
+
+def parse_npm_outdated(text: str) -> list[dict]:
+    """Parst `npm outdated -g --json` (Map Paketname → Zustand)."""
+    try:
+        data = json.loads(text or "")
+    except (ValueError, TypeError):
+        return []
+    if not isinstance(data, dict):
+        return []
+    items = []
+    for pkg, info in data.items():
+        if not isinstance(pkg, str) or not valid_npm_package(pkg) or not isinstance(info, dict):
+            continue
+        current = str(info.get("current") or "").strip()
+        latest = str(info.get("latest") or info.get("wanted") or "").strip()
+        if not latest:
+            continue
+        items.append({
+            "name": pkg,
+            "package": pkg,
+            "current": current,
+            "version": latest,
+            "wanted": str(info.get("wanted") or "").strip(),
+            "source": "npm",
+            "kind": "tool",
+            "icon": "package-x-generic",
+            "location": str(info.get("location") or "").strip(),
+            "id": f"npm:{pkg}",
+        })
+    items.sort(key=lambda it: it["name"].lower())
+    return items
+
+
+def parse_cargo_install_list(text: str) -> list[dict]:
+    """Parst `cargo install --list`: 'name v1.2.3:' plus optionale Binärzeilen."""
+    items = []
+    for line in (text or "").splitlines():
+        m = re.match(r"^([A-Za-z0-9][A-Za-z0-9_-]*)\s+v([0-9][0-9A-Za-z.+-]*)(?:\s+\([^)]*\))?:\s*$", line.strip())
+        if not m:
+            continue
+        name, version = m.group(1), m.group(2)
+        if not valid_cargo_crate(name):
+            continue
+        items.append({
+            "name": name,
+            "current": version,
+            "source": "cargo",
+            "kind": "tool",
+            "icon": "text-x-rust",
+            "id": f"cargo:{name}",
+        })
+    return items
+
+
+def parse_rustup_check(text: str) -> list[dict]:
+    """Parst `rustup check`; nur Zeilen mit verfügbarem Update werden Einträge."""
+    items = []
+    for line in (text or "").splitlines():
+        s = line.strip()
+        if " - " not in s:
+            continue
+        name, rest = s.split(" - ", 1)
+        name = name.strip()
+        if not valid_rustup_target(name):
+            continue
+        if "update available" not in rest.lower():
+            continue
+        m = re.search(r"update available:?\s*(\S+)(?:\s*\([^)]*\))?\s*->\s*(\S+)",
+                      rest, re.I)
+        if not m:
+            continue
+        items.append({
+            "name": name,
+            "current": m.group(1).strip(),
+            "version": m.group(2).strip(),
+            "source": "rustup",
+            "kind": "tool",
+            "icon": "text-x-rust",
+            "id": f"rustup:{name}",
+        })
+    return items
+
+
+def _appimage_display_name(filename: str) -> str:
+    raw = filename[:-9] if filename.lower().endswith(".appimage") else filename
+    raw = re.sub(r"[-_](?:x86_64|amd64|aarch64|arm64)$", "", raw, flags=re.I)
+    pretty = raw.replace("_", " ").replace("-", " ").strip()
+    if pretty and pretty == pretty.lower():
+        pretty = " ".join(part[:1].upper() + part[1:] for part in pretty.split())
+    return pretty or raw or filename
+
+
+def find_appimages(roots: list[Path] | None = None, max_depth: int = 3) -> list[dict]:
+    """Findet AppImage-Dateien in üblichen Benutzerordnern (ohne Systemsuche)."""
+    search_roots = roots if roots is not None else [
+        HOME / "Applications", HOME / ".local/bin", HOME / "Programme",
+        HOME / "AppImages", HOME / "bin",
+    ]
+    items = []
+    seen: set[str] = set()
+    for root in search_roots:
+        root = Path(root)
+        if not root.is_dir():
+            continue
+        stack: list[tuple[Path, int]] = [(root, 0)]
+        while stack:
+            folder, depth = stack.pop()
+            try:
+                entries = sorted(folder.iterdir(), key=lambda p: p.name.lower())
+            except OSError:
+                continue
+            for entry in entries:
+                try:
+                    if entry.is_dir():
+                        if depth < max_depth and not entry.is_symlink() \
+                                and entry.name not in (".git", "node_modules"):
+                            stack.append((entry, depth + 1))
+                        continue
+                    if not entry.is_file() or not entry.name.lower().endswith(".appimage"):
+                        continue
+                    path = str(entry)
+                    if path in seen:
+                        continue
+                    seen.add(path)
+                    zsync = entry.with_name(entry.name + ".zsync").is_file()
+                    items.append({
+                        "id": "appimage:" + path,
+                        "name": _appimage_display_name(entry.name),
+                        "path": path,
+                        "source": "AppImage",
+                        "kind": "manual",
+                        "icon": "application-x-executable",
+                        "has_zsync": zsync,
+                        "manual": True,
+                        "hint": "AppImage-Programme aktualisieren sich meist selbst: "
+                                "Öffne die App und suche dort nach „Nach Updates suchen“ "
+                                "oder lade die neue Version auf der Hersteller-Website.",
+                    })
+                except OSError:
+                    continue
+    items.sort(key=lambda it: it["name"].lower())
+    return items
+
+
+_APPIMAGE_HINT = ("AppImage-Programme aktualisieren sich meist selbst: "
+                  "Öffne die App und suche dort nach „Nach Updates suchen“ "
+                  "oder lade die neue Version auf der Hersteller-Website.")
+
+
+def desktop_appimage_info(dirs: list[Path] | None = None) -> dict[str, dict]:
+    """AppImage-Pfad → Name/Icon/Desktop-Datei aus installierten .desktop-Startern."""
+    folders = dirs if dirs is not None else [
+        Path.home() / ".local/share/applications",
+        Path("/usr/share/applications"),
+    ]
+    info: dict[str, dict] = {}
+    for d in folders:
+        if not Path(d).is_dir():
+            continue
+        for dp in sorted(Path(d).glob("*.desktop")):
+            try:
+                cp = configparser.ConfigParser(interpolation=None, strict=False)
+                cp.optionxform = str
+                with open(dp, encoding="utf-8", errors="replace") as f:
+                    cp.read_string("[Desktop Entry]\n" + f.read())
+                e = cp["Desktop Entry"]
+                if e.getboolean("NoDisplay", fallback=False):
+                    continue
+                try:
+                    tokens = shlex.split(e.get("Exec", ""))
+                except ValueError:
+                    continue
+                for token in tokens:
+                    if not token.lower().endswith(".appimage"):
+                        continue
+                    p = Path(token).expanduser()
+                    if not p.is_absolute() or not p.is_file():
+                        continue
+                    key = os.path.normpath(str(p))
+                    if key not in info:
+                        info[key] = {
+                            "name": e.get("Name", "").strip() or _appimage_display_name(p.name),
+                            "icon": e.get("Icon", "").strip() or "application-x-executable",
+                            "desktop": str(dp),
+                        }
+            except (configparser.Error, OSError, KeyError, ValueError):
+                continue
+    return info
+
+
 def parse_fwupd_json(text: str) -> list[dict]:
     """Parst `fwupdmgr get-updates --json` in eine Liste verfügbarer Firmware-Updates."""
     try:
@@ -320,30 +538,47 @@ class UpdaterService(QObject):
 
     def _check_all(self, force: bool) -> dict:
         errors: list[str] = []
+        skipped: list[str] = []
         self.checkProgress.emit("Prüfe Apps und System …")
         dnf_items, dnf_failed = self._check_dnf(refresh=force)
         if dnf_failed:
-            errors.append(translate_error("dnf5 check-upgrade fehlgeschlagen", 1))
-        self.checkProgress.emit("Prüfe Apps …")
+            errors.append("Die Fedora-Systempakete konnten nicht geprüft werden. "
+                          "Bitte prüfe deine Internetverbindung und versuche es erneut.")
+        self.checkProgress.emit("Prüfe Flatpak-Apps und Laufzeiten …")
         flatpak_items, fp_failed = self._check_flatpak()
         if fp_failed:
-            errors.append(translate_error("flatpak remote-ls fehlgeschlagen", 1))
+            errors.append("Die Flatpak-Apps konnten nicht geprüft werden.")
+        runtime_items, rt_failed = self._check_flatpak_runtimes()
+        if rt_failed:
+            errors.append("Die Flatpak-Laufzeiten konnten nicht geprüft werden.")
         self.checkProgress.emit("Prüfe Geräte-Firmware …")
         fw_items = self._check_firmware()
+        self.checkProgress.emit("Prüfe Werkzeuge (npm, Cargo, rustup) …")
+        tool_items, tool_skipped, tool_errors = self._check_tools()
+        skipped.extend(tool_skipped)
+        errors.extend(tool_errors)
+        self.checkProgress.emit("Suche AppImages …")
+        appimages = self._check_appimages()
 
-        if dnf_failed and fp_failed:
+        if dnf_failed and fp_failed and rt_failed and not tool_items:
             raise RuntimeError("Prüfung fehlgeschlagen – keine Quelle konnte gelesen werden.")
 
         self._enrich_dnf_items(dnf_items)
         self._enrich_flatpak_items(flatpak_items)
+        self._enrich_flatpak_runtime_items(runtime_items)
 
-        total = len(dnf_items) + len(flatpak_items) + len(fw_items)
+        total = (len(dnf_items) + len(flatpak_items) + len(runtime_items)
+                 + len(tool_items) + len(fw_items))
         result = {
             "ts": int(time.time()),
             "total": total,
             "dnf": dnf_items,
             "flatpak": flatpak_items,
+            "flatpak_runtimes": runtime_items,
+            "tools": tool_items,
             "firmware": fw_items,
+            "appimages": appimages,
+            "skipped": skipped,
             "reboot": self.needs_reboot(),
             "errors": errors,
         }
@@ -401,6 +636,27 @@ class UpdaterService(QObject):
         for it in items:
             if it.get("app_id") in current:
                 it["current"] = current[it["app_id"]]
+
+    def _enrich_flatpak_runtime_items(self, items: list[dict]) -> None:
+        """Ergänzt die aktuell installierte Version einer Flatpak-Laufzeit."""
+        if not items:
+            return
+        current: dict[tuple[str, str], str] = {}
+        for scope, flag in (("user", "--user"), ("system", "--system")):
+            try:
+                r = run(["flatpak", "list", "--runtime", flag,
+                         "--columns=ref,version"], timeout=60)
+                if r.returncode == 0:
+                    for line in r.stdout.splitlines():
+                        f = line.split("\t")
+                        if len(f) >= 2 and f[0].strip():
+                            current[(scope, f[0].strip())] = f[1].strip()
+            except Exception:  # noqa: BLE001
+                continue
+        for it in items:
+            cur = current.get((it.get("scope", ""), it.get("ref", "")))
+            if cur:
+                it["current"] = cur
 
     def _check_dnf(self, refresh: bool = True) -> tuple[list[dict], bool]:
         if not which("dnf5"):
@@ -478,11 +734,153 @@ class UpdaterService(QObject):
                     continue
                 for it in parse_flatpak_list(r.stdout):
                     it["scope"] = scope
+                    it["kind"] = "app"
+                    it["id"] = f"flatpak:{scope}:{it['app_id']}"
                     items.append(it)
             except Exception:  # noqa: BLE001
                 failed += 1
                 continue
         return items, failed == 2
+
+    def _check_flatpak_runtimes(self) -> tuple[list[dict], bool]:
+        """Prüft Flatpak-Laufzeiten (Runtimes) getrennt je Benutzer/System."""
+        if not which("flatpak"):
+            return [], True
+        items = []
+        failed = 0
+        for scope, flag in (("user", "--user"), ("system", "--system")):
+            try:
+                r = run(["flatpak", "remote-ls", "--updates", "--runtime", flag,
+                         "--columns=ref,application,name,version,origin"], timeout=180)
+                if r.returncode != 0:
+                    failed += 1
+                    continue
+                for it in parse_flatpak_runtime_list(r.stdout):
+                    it["scope"] = scope
+                    it["kind"] = "runtime"
+                    it["id"] = f"flatpak-runtime:{scope}:{it['ref']}"
+                    items.append(it)
+            except Exception:  # noqa: BLE001
+                failed += 1
+                continue
+        return items, failed == 2
+
+    def _check_tools(self) -> tuple[list[dict], list[str], list[str]]:
+        """Prüft npm, Cargo und rustup im Benutzerordner (ohne Root)."""
+        items: list[dict] = []
+        skipped: list[str] = []
+        errors: list[str] = []
+
+        npm_bin = tool_binary("npm")
+        if not npm_bin:
+            skipped.append("npm (Node.js-Werkzeuge)")
+        else:
+            try:
+                r = run([npm_bin, "outdated", "-g", "--json"], timeout=90)
+                if r.returncode in (0, 1):
+                    items.extend(parse_npm_outdated(r.stdout))
+                else:
+                    errors.append("Die globalen npm-Werkzeuge konnten nicht geprüft werden.")
+            except Exception:  # noqa: BLE001
+                errors.append("Die globalen npm-Werkzeuge konnten nicht geprüft werden.")
+
+        cargo_bin = tool_binary("cargo")
+        if not cargo_bin:
+            skipped.append("Cargo")
+        else:
+            try:
+                r = run([cargo_bin, "install", "--list"], timeout=60)
+                if r.returncode != 0:
+                    errors.append("Die mit Cargo installierten Werkzeuge konnten nicht gelesen werden.")
+                else:
+                    installed = parse_cargo_install_list(r.stdout)
+                    failed_lookups = 0
+                    candidates = installed[:25]
+                    if len(candidates) > 1:
+                        with ThreadPoolExecutor(max_workers=min(6, len(candidates))) as pool:
+                            versions = list(pool.map(
+                                lambda it: self._crate_latest_version(it["name"]), candidates))
+                    else:
+                        versions = [self._crate_latest_version(it["name"]) for it in candidates]
+                    for it, latest in zip(candidates, versions):
+                        if not latest:
+                            failed_lookups += 1
+                            continue
+                        if latest == it.get("current"):
+                            continue
+                        entry = dict(it)
+                        entry["version"] = latest
+                        items.append(entry)
+                    if failed_lookups and not items:
+                        errors.append("Die Cargo-Versionen konnten nicht mit crates.io abgeglichen werden.")
+            except Exception:  # noqa: BLE001
+                errors.append("Die mit Cargo installierten Werkzeuge konnten nicht geprüft werden.")
+
+        rustup_bin = tool_binary("rustup")
+        if not rustup_bin:
+            skipped.append("rustup")
+        else:
+            try:
+                r = run([rustup_bin, "check"], timeout=90)
+                if r.returncode in (0, 100):
+                    items.extend(parse_rustup_check(r.stdout))
+                else:
+                    errors.append("Die Rust-Toolchains konnten nicht geprüft werden.")
+            except Exception:  # noqa: BLE001
+                errors.append("Die Rust-Toolchains konnten nicht geprüft werden.")
+
+        items.sort(key=lambda it: (it.get("source", ""), it.get("name", "").lower()))
+        return items, skipped, errors
+
+    def _crate_latest_version(self, name: str) -> str:
+        if not valid_cargo_crate(name):
+            return ""
+        try:
+            req = urllib.request.Request(
+                f"https://crates.io/api/v1/crates/{name}",
+                headers={"User-Agent": "Kernwacht/2.1 (update check)"},
+            )
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                data = json.load(resp)
+            crate = data.get("crate", {}) if isinstance(data, dict) else {}
+            return str(crate.get("max_stable_version") or crate.get("max_version") or "").strip()
+        except (urllib.error.URLError, ValueError, OSError, TimeoutError):
+            return ""
+
+    def _check_appimages(self) -> list[dict]:
+        """Findet AppImages in üblichen Ordnern und zusätzlich aus Desktop-Startern."""
+        desktop_info = desktop_appimage_info()
+        items = find_appimages()
+        seen: set[str] = set()
+        for it in items:
+            key = os.path.normpath(it["path"])
+            it["id"] = "appimage:" + it["path"]
+            seen.add(key)
+            info = desktop_info.get(key)
+            if info:
+                it["name"] = info["name"]
+                it["icon"] = info["icon"]
+                it["desktop"] = info["desktop"]
+                it["hint"] = _APPIMAGE_HINT
+        # Zusätzliche AppImage-Pfade aus Desktop-Startern außerhalb der Standardordner
+        for path, info in desktop_info.items():
+            if path in seen:
+                continue
+            p = Path(path)
+            items.append({
+                "id": "appimage:" + path,
+                "name": info["name"],
+                "path": path,
+                "source": "AppImage",
+                "kind": "manual",
+                "icon": info["icon"],
+                "desktop": info["desktop"],
+                "has_zsync": p.with_name(p.name + ".zsync").is_file(),
+                "manual": True,
+                "hint": _APPIMAGE_HINT,
+            })
+        items.sort(key=lambda it: it["name"].lower())
+        return items
 
     def _check_firmware(self) -> list[dict]:
         if not which("fwupdmgr"):
@@ -526,9 +924,14 @@ class UpdaterService(QObject):
         selected: {"dnf": bool|list[str] (Paketnamen mit Architektur),
                    "flatpak_user": bool|list[str] (App-IDs),
                    "flatpak_system": bool|list[str] (App-IDs),
+                   "flatpak_runtime_user": bool|list[str] (Flatpak-Refs),
+                   "flatpak_runtime_system": bool|list[str] (Flatpak-Refs),
+                   "npm": bool|list[str] (Paketnamen),
+                   "cargo": bool|list[str] (Crate-Namen),
+                   "rustup": bool|list[str] (Toolchains oder "rustup"),
                    "firmware": bool|list[str] (Geräte-IDs oder "all")}
-        Erzeugt je App/Firmware-Eintrag einen eigenen Schritt, damit exakt
-        die Auswahl installiert wird (kein „alles aktualisieren“).
+        Erzeugt je Eintrag einen eigenen Schritt, damit exakt die Auswahl
+        installiert wird (kein „alles aktualisieren“).
         """
         from .util import to_py
         result = to_py(result) if isinstance(result, dict) else {}
@@ -546,16 +949,57 @@ class UpdaterService(QObject):
             sel = selected.get(scope_key)
             if not sel:
                 continue
+            want_scope = "user" if scope_key == "flatpak_user" else "system"
             if sel is True:
                 for it in result.get("flatpak", []):
-                    want_scope = "user" if scope_key == "flatpak_user" else "system"
                     if it.get("scope") == want_scope and it.get("app_id"):
                         plan.append((kind, {"id": str(it["app_id"]), "scope": want_scope}))
             elif isinstance(sel, list):
-                want_scope = "user" if scope_key == "flatpak_user" else "system"
+                known = {str(it.get("app_id")) for it in result.get("flatpak", [])
+                         if it.get("scope") == want_scope and it.get("app_id")}
                 for app_id in sel:
-                    if app_id:
-                        plan.append((kind, {"id": str(app_id), "scope": want_scope}))
+                    sid = str(app_id)
+                    if sid in known:
+                        plan.append((kind, {"id": sid, "scope": want_scope}))
+        # Flatpak-Laufzeiten (Runtimes): gleiche sichere Update-Schritte, Ziel ist der Ref
+        for scope_key, kind in (("flatpak_runtime_user", "flatpak_user_one"),
+                                ("flatpak_runtime_system", "flatpak_system_one")):
+            sel = selected.get(scope_key)
+            if not sel:
+                continue
+            want_scope = "user" if scope_key == "flatpak_runtime_user" else "system"
+            known = {str(it.get("ref")) for it in result.get("flatpak_runtimes", [])
+                     if it.get("scope") == want_scope and it.get("ref")}
+            refs: list[str] = []
+            if sel is True:
+                refs = sorted(known)
+            elif isinstance(sel, list):
+                refs = [str(r) for r in sel if str(r) in known]
+            for ref in refs:
+                if valid_flatpak_ref(ref) and "/" in ref:
+                    plan.append((kind, {"id": ref, "scope": want_scope}))
+        # Benutzerwerkzeuge: nur Namen aus dem letzten Prüfergebnis zulassen
+        tool_specs = (
+            ("npm", "npm_update_one", valid_npm_package),
+            ("cargo", "cargo_update_one", valid_cargo_crate),
+            ("rustup", "rustup_update_one", valid_rustup_target),
+        )
+        tool_items = result.get("tools", []) or []
+        for source_key, step_kind, validator in tool_specs:
+            sel = selected.get(source_key)
+            if not sel:
+                continue
+            known = {str(it.get("name")) for it in tool_items
+                     if it.get("source") == source_key and it.get("name")}
+            if sel is True:
+                names = sorted(known)
+            elif isinstance(sel, list):
+                names = [str(n) for n in sel if str(n) in known]
+            else:
+                names = []
+            for name in names:
+                if validator(name):
+                    plan.append((step_kind, {"name": name}))
         fw_sel = selected.get("firmware")
         if fw_sel:
             if fw_sel is True:

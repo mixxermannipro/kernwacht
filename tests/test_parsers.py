@@ -11,10 +11,16 @@ from kernwacht.backend.monitor import (
     parse_diskstats, parse_process_stat, statm_rss_bytes,
 )
 from kernwacht.backend.updater import (
-    parse_dnf5_check_upgrade, parse_dnf5_json, parse_flatpak_list, parse_fwupd_json,
-    categorize_packages, kernel_reboot_needed, UpdaterService,
+    parse_dnf5_check_upgrade, parse_dnf5_json, parse_flatpak_list,
+    parse_flatpak_runtime_list, parse_fwupd_json, parse_npm_outdated,
+    parse_cargo_install_list, parse_rustup_check, find_appimages,
+    desktop_appimage_info, categorize_packages, kernel_reboot_needed,
+    UpdaterService,
 )
-from kernwacht.backend.util import run as util_run, translate_error
+from kernwacht.backend.util import (
+    run as util_run, translate_error, valid_pkg_name, valid_npm_package,
+    valid_cargo_crate, valid_rustup_target,
+)
 from kernwacht.backend.app_manager import protected_hit, parse_desktop_file
 from kernwacht.backend.cleaner import parse_journal_size
 from kernwacht.backend.history import parse_dnf5_history
@@ -208,6 +214,131 @@ def test_run_uses_c_locale():
     assert r2.returncode == 127
 
 
+def test_parse_flatpak_runtime_list():
+    out = (
+        "org.freedesktop.Platform/x86_64/25.08\torg.freedesktop.Platform\t"
+        "Freedesktop Platform\t1.2.3\tflathub\n"
+        "org.freedesktop.Platform.GL/x86_64/1.4\torg.freedesktop.Platform.GL\n"
+        "ungültig ohne slash\tX\tX\t1\tflathub\n"
+        "\n"
+    )
+    items = parse_flatpak_runtime_list(out)
+    assert len(items) == 2
+    assert items[0]["ref"] == "org.freedesktop.Platform/x86_64/25.08"
+    assert items[0]["name"] == "Freedesktop Platform"
+    assert items[0]["version"] == "1.2.3"
+    # Fehlende Namensspalte fällt auf die App-Kennung zurück
+    assert items[1]["app_id"] == "org.freedesktop.Platform.GL"
+    assert items[1]["name"] == "org.freedesktop.Platform.GL"
+
+
+def test_parse_npm_outdated():
+    out = (
+        '{"npm": {"current": "11.20.0", "wanted": "11.20.0",'
+        ' "latest": "12.2.3", "location": "/home/x/.local/node/lib/node_modules/npm"},'
+        ' "@scope/tool": {"current": "1.0.0", "latest": "2.0.0"},'
+        ' "böse;name": {"current": "1.0.0", "latest": "9.0.0"}}'
+    )
+    items = parse_npm_outdated(out)
+    assert [it["name"] for it in items] == ["@scope/tool", "npm"]
+    npm = next(it for it in items if it["name"] == "npm")
+    assert npm["current"] == "11.20.0"
+    assert npm["version"] == "12.2.3"
+    assert npm["source"] == "npm"
+    assert parse_npm_outdated("kein json") == []
+    assert parse_npm_outdated("[]") == []
+
+
+def test_parse_cargo_install_list():
+    out = (
+        "cargo-audit v0.22.2:\n"
+        "    cargo-audit\n"
+        "cargo-edit v0.12.3 (/home/x/.cargo):\n"
+        "    cargo-add\n"
+        "kaputt v1;rm:\n"
+        "cargo-install-update v0.1.0 (abc123 2026-01-01):\n"
+    )
+    items = parse_cargo_install_list(out)
+    assert [(it["name"], it["current"]) for it in items] == [
+        ("cargo-audit", "0.22.2"),
+        ("cargo-edit", "0.12.3"),
+        ("cargo-install-update", "0.1.0"),
+    ]
+    assert items[0]["source"] == "cargo"
+    assert items[0]["id"] == "cargo:cargo-audit"
+
+
+def test_parse_rustup_check():
+    out = (
+        "stable-x86_64-unknown-linux-gnu - update available: 1.99.1 "
+        "(abc 2026-01-01) -> 1.100.1 (def 2026-02-01)\n"
+        "beta-x86_64-unknown-linux-gnu - up to date : 1.101.0 (def 2026-02-01)\n"
+        "rustup - update available: 1.29.3 -> 1.30.0\n"
+        "böses Ziel - update available: 1.0 -> 2.0\n"
+    )
+    items = parse_rustup_check(out)
+    assert [(it["name"], it["current"], it["version"]) for it in items] == [
+        ("stable-x86_64-unknown-linux-gnu", "1.99.1", "1.100.1"),
+        ("rustup", "1.29.3", "1.30.0"),
+    ]
+    assert parse_rustup_check("alles aktuell") == []
+
+
+def test_find_appimages(tmp_path):
+    (tmp_path / "Lunar Client.AppImage").write_bytes(b"x")
+    sub = tmp_path / "Programme" / "Signal"
+    sub.mkdir(parents=True)
+    (sub / "signal-desktop.AppImage").write_bytes(b"x")
+    (sub / "signal-desktop.AppImage.zsync").write_bytes(b"z")
+    deep = tmp_path / "a" / "b" / "c" / "d"
+    deep.mkdir(parents=True)
+    (deep / "zu-tief.AppImage").write_bytes(b"x")
+    (tmp_path / "kein-appimage.txt").write_text("nein", encoding="utf-8")
+
+    items = find_appimages([tmp_path], max_depth=3)
+    names = [it["name"] for it in items]
+    assert "Lunar Client" in names
+    assert "Signal Desktop" in names
+    assert "zu-tief" not in names
+    signal = next(it for it in items if it["path"].endswith("signal-desktop.AppImage"))
+    assert signal["has_zsync"] is True
+    assert signal["manual"] is True
+    assert signal["source"] == "AppImage"
+    assert all(it["path"].endswith(".AppImage") for it in items)
+
+
+def test_desktop_appimage_info(tmp_path):
+    app = tmp_path / "My Tool.AppImage"
+    app.write_bytes(b"x")
+    desktop_dir = tmp_path / "applications"
+    desktop_dir.mkdir()
+    (desktop_dir / "mytool.desktop").write_text(
+        "[Desktop Entry]\nType=Application\nName=My Tool\n"
+        f'Exec="{app}" %U\nIcon=my-tool-icon\n', encoding="utf-8")
+    (desktop_dir / "hidden.desktop").write_text(
+        "[Desktop Entry]\nType=Application\nName=Hidden\nNoDisplay=true\n"
+        f"Exec={app}\n", encoding="utf-8")
+    info = desktop_appimage_info([desktop_dir])
+    assert info[str(app)]["name"] == "My Tool"
+    assert info[str(app)]["icon"] == "my-tool-icon"
+    assert info[str(app)]["desktop"].endswith("mytool.desktop")
+
+
+def test_tool_validators_reject_shell_and_traversal():
+    assert valid_npm_package("npm")
+    assert valid_npm_package("@scope/tool")
+    assert not valid_npm_package("tool@latest; rm -rf /")
+    assert not valid_npm_package("../evil")
+    assert not valid_npm_package("a b")
+    assert valid_cargo_crate("cargo-audit")
+    assert not valid_cargo_crate("cargo;audit")
+    assert not valid_cargo_crate("crate/path")
+    assert valid_rustup_target("stable-x86_64-unknown-linux-gnu")
+    assert valid_rustup_target("rustup")
+    assert not valid_rustup_target("stable; rm -rf /")
+    assert not valid_rustup_target("../x")
+
+
 def test_install_plan_is_selective_per_app_and_firmware():
     svc = UpdaterService.__new__(UpdaterService)
     result = {
@@ -234,6 +365,45 @@ def test_install_plan_is_selective_per_app_and_firmware():
     plan_all = svc.install_plan(result, {"flatpak_user": True, "firmware": True})
     kinds = [s[0] for s in plan_all["steps"]]
     assert kinds == ["flatpak_user_one", "flatpak_user_one", "firmware_one", "firmware_one"]
+
+
+def test_install_plan_new_sources_are_selected_and_validated():
+    svc = UpdaterService.__new__(UpdaterService)
+    result = {
+        "flatpak_runtimes": [
+            {"ref": "org.freedesktop.Platform/x86_64/25.08", "scope": "user"},
+            {"ref": "org.gnome.Platform/x86_64/47", "scope": "system"},
+        ],
+        "tools": [
+            {"name": "npm", "source": "npm"},
+            {"name": "cargo-audit", "source": "cargo"},
+            {"name": "stable-x86_64-unknown-linux-gnu", "source": "rustup"},
+        ],
+        "appimages": [{"id": "appimage:/tmp/x.AppImage", "path": "/tmp/x.AppImage"}],
+        "firmware": [],
+    }
+    plan = svc.install_plan(result, {
+        "flatpak_runtime_user": ["org.freedesktop.Platform/x86_64/25.08"],
+        "flatpak_runtime_system": ["org.gnome.Platform/x86_64/47"],
+        "npm": ["npm", "böse;rm"],
+        "cargo": True,
+        "rustup": ["stable-x86_64-unknown-linux-gnu"],
+    })
+    assert plan["steps"] == [
+        ("flatpak_user_one", {"id": "org.freedesktop.Platform/x86_64/25.08", "scope": "user"}),
+        ("flatpak_system_one", {"id": "org.gnome.Platform/x86_64/47", "scope": "system"}),
+        ("npm_update_one", {"name": "npm"}),
+        ("cargo_update_one", {"name": "cargo-audit"}),
+        ("rustup_update_one", {"name": "stable-x86_64-unknown-linux-gnu"}),
+    ]
+    # Unbekannte/ungültige Namen werden nie Teil eines Plans
+    empty = svc.install_plan(result, {
+        "flatpak_runtime_user": ["../../etc/passwd"],
+        "npm": ["nicht-installiert"],
+        "cargo": ["cargo;evil"],
+        "rustup": ["unbekannt"],
+    })
+    assert empty["steps"] == []
 
 
 def test_categorize_packages():

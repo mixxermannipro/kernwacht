@@ -548,3 +548,34 @@ def test_appimage_auto_with_zsync(qapp, tmp_path, monkeypatch):
     plan = svc.install_plan({"appimages": items}, {"appimages": True})
     assert plan["steps"] == [("appimage_update_one", {
         "zsync": str(appimage) + ".zsync", "path": str(appimage), "name": "Demo"})]
+
+
+def test_install_llama_artifacts_layout(tmp_path):
+    """Bauartefakte landen flach im Lib-Ordner, Befehle als Links in bin."""
+    from kernwacht.backend.standalone import _install_llama_artifacts
+
+    build_bin = tmp_path / "build" / "bin"
+    build_bin.mkdir(parents=True)
+    (build_bin / "llama-server").write_bytes(b"server")
+    (build_bin / "llama-cli").write_bytes(b"cli")
+    (build_bin / "libllama.so.1.2.0").write_bytes(b"lib")
+    (build_bin / "libllama.so.1").symlink_to("libllama.so.1.2.0")
+    (build_bin / "libggml.so.1.2.0").write_bytes(b"ggml")
+    (build_bin / "unrelated.txt").write_text("ignoriert")
+
+    lib_dir = tmp_path / "lib" / "llama.cpp"
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    # Alter, direkter Eintrag wird durch den Link ersetzt
+    (bin_dir / "llama-server").write_text("alt")
+
+    names = _install_llama_artifacts(build_bin, lib_dir, bin_dir)
+    assert names == ["llama-cli", "llama-server"]
+    assert (lib_dir / "llama-server").read_bytes() == b"server"
+    assert (lib_dir / "libllama.so.1").is_symlink()
+    assert (lib_dir / "libllama.so.1").resolve() == (lib_dir / "libllama.so.1.2.0").resolve()
+    assert not (lib_dir / "unrelated.txt").exists()
+    link = bin_dir / "llama-server"
+    assert link.is_symlink()
+    assert link.resolve() == (lib_dir / "llama-server").resolve()
+    assert (bin_dir / "llama-cli").is_symlink()

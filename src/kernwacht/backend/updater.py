@@ -35,7 +35,8 @@ from .standalone import (ANTIGRAVITY_DIR, desktop_info_for_dir,
                          valid_antigravity_url, valid_electron_binary_name,
                          valid_electron_target, valid_generic_tar_url,
                          valid_github_release_url, valid_llama_sha,
-                         valid_version_string, valid_zsync_path, version_key)
+                         llama_lib_dir, valid_version_string,
+                         valid_zsync_path, version_key)
 from .util import (LAST_CHECK_FILE, Property, QObject, Signal, Slot,
                    append_update_log, run, save_json, tool_binary,
                    translate_error, valid_cargo_crate, valid_flatpak_ref,
@@ -1261,7 +1262,7 @@ class UpdaterService(QObject):
             return None
         try:
             r = run([srv, "--version"], timeout=20,
-                    env={"LD_LIBRARY_PATH": str(HOME / ".local" / "bin")})
+                    env={"LD_LIBRARY_PATH": str(llama_lib_dir())})
         except Exception:  # noqa: BLE001
             return None
         text = (r.stdout or "") + "\n" + (r.stderr or "")

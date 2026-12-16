@@ -686,6 +686,46 @@ def _run_step(args: list[str], label: str, timeout: int = 1800) -> None:
 LLAMA_REPO_URL = "https://github.com/ggml-org/llama.cpp.git"
 
 
+def llama_lib_dir() -> Path:
+    """Fester Ablageort der llama.cpp-Bauten (Befehle werden nach ~/.local/bin verlinkt)."""
+    return Path.home() / ".local" / "lib" / "llama.cpp"
+
+
+def _install_llama_artifacts(build_bin: Path, lib_dir: Path, bin_dir: Path) -> list[str]:
+    """Installiert Bauartefakte flach nach lib_dir und verlinkt llama-Befehle in bin_dir."""
+    artifacts = [entry for entry in build_bin.iterdir()
+                 if entry.name.startswith("llama-")
+                 or entry.name.startswith("libggml")
+                 or entry.name.startswith("libllama")
+                 or entry.name.startswith("libmtmd")]
+    if not any(entry.name == "llama-server" for entry in artifacts):
+        raise RuntimeError("llama-server fehlt nach dem Bau.")
+    lib_dir.mkdir(parents=True, exist_ok=True)
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    stage = Path(tempfile.mkdtemp(prefix=".kernwacht-llama-", dir=str(lib_dir)))
+    try:
+        for entry in artifacts:
+            dest = stage / entry.name
+            if entry.is_symlink():
+                dest.symlink_to(os.readlink(entry))
+            else:
+                shutil.copy2(entry, dest)
+        for entry in list(stage.iterdir()):
+            os.replace(entry, lib_dir / entry.name)
+            if entry.name.startswith("llama-"):
+                try:
+                    os.chmod(lib_dir / entry.name, 0o755)
+                except OSError:
+                    pass
+                link = bin_dir / entry.name
+                if link.exists() or link.is_symlink():
+                    link.unlink()
+                link.symlink_to(os.path.relpath(lib_dir / entry.name, bin_dir))
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+    return sorted(e.name for e in artifacts if e.name.startswith("llama-"))
+
+
 def install_llamacpp(sha: str) -> None:
     """Baut llama.cpp in der festen Fassung <sha> und installiert nach ~/.local/bin."""
     if not valid_llama_sha(sha):
@@ -722,30 +762,7 @@ def install_llamacpp(sha: str) -> None:
         bindir = build / "bin"
         if not bindir.is_dir():
             raise RuntimeError("Der Bau hat keine Programme erzeugt.")
-        artifacts = [entry for entry in bindir.iterdir()
-                     if entry.name.startswith("llama-")
-                     or entry.name.startswith("libggml")
-                     or entry.name.startswith("libllama")
-                     or entry.name.startswith("libmtmd")]
-        if not any(entry.name == "llama-server" for entry in artifacts):
-            raise RuntimeError("llama-server fehlt nach dem Bau.")
-        stage = Path(tempfile.mkdtemp(prefix=".kernwacht-llama-", dir=str(bin_dir)))
-        try:
-            for entry in artifacts:
-                dest = stage / entry.name
-                if entry.is_symlink():
-                    dest.symlink_to(os.readlink(entry))
-                else:
-                    shutil.copy2(entry, dest)
-            for entry in list(stage.iterdir()):
-                os.replace(entry, bin_dir / entry.name)
-                if entry.name.startswith("llama-"):
-                    try:
-                        os.chmod(bin_dir / entry.name, 0o755)
-                    except OSError:
-                        pass
-        finally:
-            shutil.rmtree(stage, ignore_errors=True)
+        _install_llama_artifacts(bindir, llama_lib_dir(), bin_dir)
         try:
             active = subprocess.run(
                 ["systemctl", "--user", "is-active", "--quiet", "llama-server.service"],

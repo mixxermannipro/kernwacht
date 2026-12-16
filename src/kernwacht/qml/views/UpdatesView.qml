@@ -31,6 +31,7 @@ ColumnLayout {
     property var selRuntime: ({})
     property var selTools: ({})
     property var selStandalone: ({})
+    property var selAppImage: ({})
 
     readonly property bool busy: backend.installer.busy
     readonly property real activeProgress: {
@@ -97,6 +98,11 @@ ColumnLayout {
             if (!x.manual) sa[root.standaloneKey(x, i)] = true
         })
         root.selStandalone = sa
+        var ai = {}
+        if (res.appimages) root.toArr(res.appimages).forEach(function (x, i) {
+            if (!x.manual) ai[root.appImageKey(x, i)] = true
+        })
+        root.selAppImage = ai
     }
 
     function fmtBytes(bytes) {
@@ -125,6 +131,7 @@ ColumnLayout {
         n += Object.keys(selRuntime).filter(function (k) { return selRuntime[k] }).length
         n += Object.keys(selTools).filter(function (k) { return selTools[k] }).length
         n += Object.keys(selStandalone).filter(function (k) { return selStandalone[k] }).length
+        n += Object.keys(selAppImage).filter(function (k) { return selAppImage[k] }).length
         return n
     }
 
@@ -157,6 +164,11 @@ ColumnLayout {
             sa[root.standaloneKey(x, i)] = on
         })
         root.selStandalone = sa
+        var ai = {}
+        root.appImageItems.forEach(function (x, i) {
+            if (!x.manual) ai[root.appImageKey(x, i)] = on
+        })
+        root.selAppImage = ai
     }
 
     function toggleDnf(name) {
@@ -177,6 +189,10 @@ ColumnLayout {
         var o = Object.assign({}, selTools); o[key] = !o[key]; selTools = o
     }
     function standaloneKey(x, i) { return x.id || ("standalone:" + (x.app || x.name || i)) }
+    function appImageKey(x, i) { return x.id || ("appimage:" + (x.path || i)) }
+    function toggleAppImage(key) {
+        var o = Object.assign({}, selAppImage); o[key] = !o[key]; selAppImage = o
+    }
     function toggleStandalone(key) {
         var o = Object.assign({}, selStandalone); o[key] = !o[key]; selStandalone = o
     }
@@ -231,6 +247,8 @@ ColumnLayout {
         sel.rustup = toolSel.filter(function (x) { return x.source === "rustup" }).map(function (x) { return x.name })
         var saSel = root.autoStandaloneItems.filter(function (x, i) { return !!selStandalone[root.standaloneKey(x, i)] })
         sel.standalone = saSel.map(function (x, i) { return root.standaloneKey(x, i) })
+        var aiSel = root.appImageItems.filter(function (x, i) { return !x.manual && !!selAppImage[root.appImageKey(x, i)] })
+        sel.appimages = aiSel.map(function (x, i) { return root.appImageKey(x, i) })
         // Firmware: IDs verwenden, Platzhalter (fw0 …) auf "alle bekannten IDs" auflösen
         if (sel.firmware.length > 0 && sel.firmware.every(function (k) { return k.indexOf("fw") === 0 })) {
             sel.firmware = root.fwItems.map(function (x) { return x.id || "" }).filter(function (x) { return x.length > 0 })
@@ -862,7 +880,7 @@ ColumnLayout {
                                 text: (modelData.current && modelData.current.length > 0
                                     ? modelData.current + " → " + modelData.version
                                     : modelData.version)
-                                    + " · kein Passwort nötig"
+                                    + (modelData.needs_root ? " · Administratorrechte nötig" : " · kein Passwort nötig")
                                 font.family: Theme.fontFamily
                                 font.pixelSize: 12
                                 color: Theme.textSecondary
@@ -915,9 +933,9 @@ ColumnLayout {
                             color: Theme.textPrimary
                         }
                         Text {
-                            text: "Programme außerhalb von Fedora und Flatpak (z. B. Google Antigravity). "
-                                + "Antigravity wird direkt in deinem Benutzerordner aktualisiert – "
-                                + "für die anderen zeigt Kernwacht den neuen Stand und erklärt den nächsten Schritt."
+                            text: "Programme außerhalb von Fedora und Flatpak (z. B. Google Antigravity und OpenWhispr). "
+                                + "Kernwacht lädt die offizielle neue Fassung, prüft sie und installiert sie selbst – "
+                                + "bei Bedarf mit Administratorrechten über den gesicherten Helfer."
                             font.family: Theme.fontFamily
                             font.pixelSize: 12
                             color: Theme.textSecondary
@@ -1023,7 +1041,7 @@ ColumnLayout {
                                 Text {
                                     id: manualStandaloneTxt
                                     anchors.centerIn: parent
-                                    text: "Manuell"
+                                    text: modelData.manual ? "Manuell" : "Automatisch"
                                     font.family: Theme.fontFamily
                                     font.pixelSize: 10
                                     font.weight: Font.DemiBold
@@ -1232,14 +1250,14 @@ ColumnLayout {
                             Layout.fillWidth: true
                             spacing: 1
                             Text {
-                                text: "AppImages – bitte selbst prüfen"
+                                text: "AppImages"
                                 font.family: Theme.fontFamily
                                 font.pixelSize: 16
                                 font.weight: Font.DemiBold
                                 color: Theme.textPrimary
                             }
                             Text {
-                                text: "Diese Programme wurden als AppImage gefunden. Sie haben keinen gemeinsamen Update-Dienst und sind deshalb nicht in der Update-Zahl enthalten. Öffne die App und suche dort nach „Nach Updates suchen“ oder lade die neue Version auf der Hersteller-Website."
+                                text: "Programme als einzelne Datei. Mit .zsync-Datei aktualisiert Kernwacht sie direkt (nur geänderte Teile werden geladen); ohne .zsync bitte in der App nach Updates suchen."
                                 font.family: Theme.fontFamily
                                 font.pixelSize: 12
                                 color: Theme.textSecondary
@@ -1252,8 +1270,14 @@ ColumnLayout {
                         model: root.appImageItems
                         delegate: RowLayout {
                             required property var modelData
+                            required property int index
                             Layout.fillWidth: true
                             spacing: 10
+                            AppleCheckBox {
+                                visible: !modelData.manual
+                                checked: !!root.selAppImage[root.appImageKey(modelData, index)]
+                                onToggled: root.toggleAppImage(root.appImageKey(modelData, index))
+                            }
                             AppIcon {
                                 iconName: modelData.icon || "application-x-executable"
                                 label: modelData.name || modelData.path
@@ -1284,7 +1308,7 @@ ColumnLayout {
                                 implicitWidth: manualTxt.implicitWidth + 14
                                 implicitHeight: 19
                                 radius: 9
-                                color: Qt.alpha(Theme.warn, 0.15)
+                                color: modelData.manual ? Qt.alpha(Theme.warn, 0.15) : Qt.alpha(Theme.accent, 0.14)
                                 Text {
                                     id: manualTxt
                                     anchors.centerIn: parent

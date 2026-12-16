@@ -122,17 +122,20 @@ GitHub Security Advisories des Projekts. Details stehen in
   hervorgehoben. Dafür fragt das System nach dem Administratorpasswort.
 - **Eigenständige Apps** – Google Antigravity wird gegen den offiziellen
   Downloadserver geprüft und (wenn der Ordner dir gehört) direkt ohne
-  Passwort aktualisiert. Weitere installierte Apps mit eigenem Update-Kanal
-  (z. B. OpenWhispr) und llama.cpp werden mit aktueller Version und
-  verständlicher Anleitung zum manuellen Update angezeigt.
+  Passwort aktualisiert. Weitere Electron-Apps mit eigenem Update-Kanal
+  aktualisiert Kernwacht ebenfalls selbst aus dem offiziellen Archiv:
+  OpenWhispr über den gesicherten Helper (Bereitstellung + Austausch nach
+  `/opt/OpenWhispr`), andere beschreibbare Apps direkt. llama.cpp wird in
+  der neuen Fassung neu gebaut und installiert. Nur wenn ein Programm kein
+  nutzbares Update-Archiv anbietet, erklärt Kernwacht den manuellen Weg.
 - **Werkzeuge & Entwicklung** – global installierte npm-Pakete, mit Cargo
   installierte Werkzeuge und rustup-Toolchains. Sie werden ohne Passwort im
   Benutzerordner aktualisiert; Cargo-Versionen werden mit crates.io
   abgeglichen.
-- **AppImages** – haben keinen gemeinsamen Update-Dienst. Kernwacht zeigt sie
-  mit Pfad an und erklärt, dass du in der App nach Updates suchen oder die
-  neue Version beim Hersteller laden solltest. Es werden keine Updates
-  erfunden.
+- **AppImages** – mit `.zsync`-Datei aktualisiert Kernwacht sie selbst
+  (nur geänderte Teile werden geladen). Ohne `.zsync` gibt es keinen
+  Update-Kanal; dann erklärt Kernwacht den Weg über die App selbst. Es
+  werden keine Updates erfunden.
 - Fehlt ein optionales Werkzeug (z. B. npm oder rustup), wird es übersprungen
   und in der Oberfläche genannt. Ein Fehler in einer Quelle blockiert die
   anderen Quellen nicht.

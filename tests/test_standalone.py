@@ -186,9 +186,17 @@ def test_check_standalone_detects_antigravity_and_github_app(qapp, tmp_path, mon
         "desktop_icon": "open-whispr",
     }])
     monkeypatch.setattr(upd, "fetch_github_latest",
-                        lambda owner, repo: {"version": "1.12.7",
-                                             "url": "https://github.com/OpenWhispr/openwhispr/releases/tag/v1.12.7"})
+                        lambda owner, repo: {
+                            "version": "1.12.7",
+                            "url": "https://github.com/OpenWhispr/openwhispr/releases/tag/v1.12.7",
+                            "assets": [{
+                                "name": "OpenWhispr-1.12.7-linux-x64.tar.gz",
+                                "url": ("https://github.com/OpenWhispr/openwhispr/releases/download/"
+                                        "v1.12.7/OpenWhispr-1.12.7-linux-x64.tar.gz"),
+                                "size": 123,
+                            }]})
 
+    (tmp_path / "OpenWhispr").mkdir(exist_ok=True)
     svc = UpdaterService()
     svc._llama_update_item = lambda: None
     items, errors = svc._check_standalone()
@@ -197,8 +205,11 @@ def test_check_standalone_detects_antigravity_and_github_app(qapp, tmp_path, mon
     assert by_name["Google Antigravity"]["version"] == "2.41.1"
     assert by_name["Google Antigravity"]["manual"] is False
     assert by_name["OpenWhispr"]["version"] == "1.12.7"
-    assert by_name["OpenWhispr"]["manual"] is True
-    assert by_name["OpenWhispr"]["hint"]
+    # Beschreibbarer Testordner → automatische Installation ohne Root
+    assert by_name["OpenWhispr"]["manual"] is False
+    assert by_name["OpenWhispr"]["needs_root"] is False
+    assert by_name["OpenWhispr"]["asset_url"].endswith(".tar.gz")
+    assert by_name["OpenWhispr"]["binary"] == "open-whispr"
     assert errors == []
 
 
@@ -332,3 +343,208 @@ def test_crate_version_cache(qapp, monkeypatch):
     assert svc._crate_latest_version("cargo-audit") == "0.23.0"
     assert svc._crate_latest_version("böse;rm") == ""
     upd._CRATE_CACHE.pop("cargo-audit", None)
+
+
+# ---------------------------------------------- Automatische Electron-Updates --
+
+def test_electron_asset_selection_and_validators():
+    from kernwacht.backend.standalone import (
+        select_electron_tar_asset, valid_electron_target,
+        valid_github_release_url, valid_llama_sha, valid_version_string)
+
+    assets = [
+        {"name": "App-1.0-arm64-mac.zip", "url": "https://github.com/a/b/releases/download/v1/App-1.0-arm64-mac.zip"},
+        {"name": "App-1.0-linux-arm64.tar.gz", "url": "https://github.com/a/b/releases/download/v1/App-1.0-linux-arm64.tar.gz"},
+        {"name": "App-1.0-linux-x64.tar.gz.blockmap", "url": "https://github.com/a/b/releases/download/v1/x.blockmap"},
+        {"name": "App-1.0-linux-x64.tar.gz", "url": "https://github.com/a/b/releases/download/v1/App-1.0-linux-x64.tar.gz"},
+        {"name": "App-1.0.exe", "url": "https://github.com/a/b/releases/download/v1/App-1.0.exe"},
+    ]
+    picked = select_electron_tar_asset(assets)
+    assert picked["name"] == "App-1.0-linux-x64.tar.gz"
+    assert select_electron_tar_asset([]) is None
+
+    assert valid_github_release_url(assets[3]["url"], "a", "b")
+    assert not valid_github_release_url(assets[3]["url"], "a", "anderes-repo")
+    assert not valid_github_release_url("https://evil.example/a.tar.gz", "a", "b")
+    assert not valid_github_release_url(assets[3]["url"] + ";id", "a", "b")
+    assert valid_version_string("1.12.7")
+    assert not valid_version_string("1.12.7; rm")
+    assert valid_llama_sha("a" * 40)
+    assert not valid_llama_sha("abc123")
+    assert valid_electron_target("/opt/OpenWhispr")
+    assert valid_electron_target(str(Path.home() / ".local" / "share" / "apps" / "demo"))
+    assert not valid_electron_target("/etc")
+    assert not valid_electron_target("/opt/../etc/passwd")
+
+
+def _make_electron_tar(path: Path, binary: str = "open-whispr", *, evil: bool = False) -> Path:
+    with tarfile.open(path, "w:gz") as tf:
+        def add(name: str, data: bytes):
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tf.addfile(info, io.BytesIO(data))
+
+        add(f"SomeApp-1.0/{binary}", b"#!/bin/sh\necho neu\n")
+        add("SomeApp-1.0/resources/app.asar", b"neue-asar")
+        if evil:
+            add("../../evil.txt", b"boese")
+    return path
+
+
+def test_install_and_stage_electron_archive(tmp_path, monkeypatch):
+    from kernwacht.backend.standalone import (
+        install_electron_archive, stage_electron_archive)
+
+    target = tmp_path / "OpenWhispr"
+    target.mkdir()
+    (target / "open-whispr").write_text("alt")
+    (target / "resources").mkdir()
+    (target / "resources" / "app.asar").write_bytes(b"alt-asar")
+
+    archive = _make_electron_tar(tmp_path / "new.tar.gz")
+    install_electron_archive(archive, target, "open-whispr")
+    assert (target / "open-whispr").read_text(encoding="utf-8").startswith("#!")
+    assert (target / "resources" / "app.asar").read_bytes() == b"neue-asar"
+
+    # Böses Archiv: Ziel bleibt unverändert
+    evil = _make_electron_tar(tmp_path / "evil.tar.gz", evil=True)
+    with pytest.raises(ValueError):
+        install_electron_archive(evil, target, "open-whispr")
+    assert (target / "resources" / "app.asar").read_bytes() == b"neue-asar"
+
+    # Bereitstellung für den Root-Schritt landet im festen Staging-Pfad
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    archive2 = _make_electron_tar(tmp_path / "stage.tar.gz")
+    final = stage_electron_archive(archive2, "openwhispr", "1.12.7", "open-whispr")
+    assert final.parent.name == "stage-openwhispr-1.12.7"
+    assert (final / "open-whispr").is_file()
+    assert (final / "resources" / "app.asar").is_file()
+
+
+def test_install_plan_electron_llama_and_appimage():
+    from kernwacht.backend.updater import UpdaterService
+
+    svc = UpdaterService.__new__(UpdaterService)
+    ow_url = ("https://github.com/OpenWhispr/openwhispr/releases/download/"
+              "v1.12.7/OpenWhispr-1.12.7-linux-x64.tar.gz")
+    result = {
+        "standalone": [
+            {"id": "standalone:open-whispr", "name": "OpenWhispr", "app": "open-whispr",
+             "source": "github", "manual": False, "needs_root": True,
+             "appkey": "openwhispr", "version": "1.12.7", "binary": "open-whispr",
+             "asset_url": ow_url, "repo": "OpenWhispr/openwhispr", "dir": "/opt/OpenWhispr"},
+            {"id": "standalone:llama.cpp", "name": "llama.cpp (Werkzeuge)",
+             "app": "llama.cpp", "source": "llamacpp", "manual": False,
+             "sha": "b" * 40},
+            {"id": "standalone:evil", "name": "Böse", "app": "evil", "source": "github",
+             "manual": False, "needs_root": False, "appkey": "generic",
+             "version": "9.9.9", "binary": "evil",
+             "asset_url": "https://github.com/OpenWhispr/openwhispr/releases/download/v9/evil.tar.gz;id",
+             "repo": "OpenWhispr/openwhispr", "dir": "/opt/OpenWhispr"},
+        ],
+    }
+    plan = svc.install_plan(result, {"standalone": True})
+    kinds = [s[0] for s in plan["steps"]]
+    # OpenWhispr = Bereitstellung + Helfer; llama.cpp = Bau; Böse wird verworfen
+    assert kinds == ["electron_stage_one", "openwhispr_install", "llamacpp_update_one"]
+    assert plan["steps"][0][1]["url"] == ow_url
+    assert plan["steps"][1][1] == {"version": "1.12.7", "name": "OpenWhispr"}
+    assert plan["steps"][2][1]["sha"] == "b" * 40
+
+    # Beschreibbare Electron-App: ein Schritt lokal
+    result2 = {"standalone": [
+        {"id": "standalone:demo", "name": "Demo", "app": "demo", "source": "github",
+         "manual": False, "needs_root": False, "appkey": "generic", "version": "2.0.1",
+         "binary": "demo",
+         "asset_url": "https://github.com/demo/demo/releases/download/v2.0.1/demo-2.0.1-linux-x64.tar.gz",
+         "repo": "demo/demo", "dir": str(Path.home() / ".local" / "share" / "demo")},
+    ]}
+    plan2 = svc.install_plan(result2, {"standalone": ["standalone:demo"]})
+    assert [s[0] for s in plan2["steps"]] == ["electron_update_one"]
+
+
+def test_install_controller_electron_llama_and_helper_steps(qapp, monkeypatch):
+    from kernwacht.backend.install_flow import InstallController
+
+    ctrl = InstallController()
+    started = []
+    ctrl._runner.start = lambda exe, args, label: started.append((exe, args, label)) or True
+    helper_calls = []
+    ctrl._helper.start = lambda sub, args=None: helper_calls.append((sub, list(args or []))) or True
+    ctrl._helper.isRunning = lambda: True  # läuft -> _start_helper wartet auf Signal
+    ctrl._busy = True
+    ctrl._queue = [
+        ("electron_stage_one", {
+            "appkey": "openwhispr",
+            "url": ("https://github.com/OpenWhispr/openwhispr/releases/download/"
+                    "v1.12.7/OpenWhispr-1.12.7-linux-x64.tar.gz"),
+            "version": "1.12.7", "binary": "open-whispr",
+            "repo": "OpenWhispr/openwhispr", "name": "OpenWhispr"}),
+        ("openwhispr_install", {"version": "1.12.7", "name": "OpenWhispr"}),
+        ("llamacpp_update_one", {"sha": "c" * 40, "name": "llama.cpp (Werkzeuge)"}),
+        ("llamacpp_update_one", {"sha": "kaputt;id", "name": "Böse"}),
+    ]
+    ctrl._results = {"ok": 0, "failed": [], "kind": "updates"}
+    ctrl._runner_kind = ""
+    ctrl._next()
+    assert Path(started[-1][1][0]).name == "kernwacht-standalone-update.py"
+    assert started[-1][1][1:] == [
+        "--app", "electron-stage", "--appkey", "openwhispr",
+        "--url", ("https://github.com/OpenWhispr/openwhispr/releases/download/"
+                  "v1.12.7/OpenWhispr-1.12.7-linux-x64.tar.gz"),
+        "--version", "1.12.7", "--binary", "open-whispr",
+        "--repo", "OpenWhispr/openwhispr"]
+    ctrl._on_runner_done(0, started[-1][2])
+    # Helfer-Schritt mit exakt einer Versionsnummer
+    assert helper_calls == [("openwhispr-install", ["1.12.7"])]
+    ctrl._on_helper_done(0, "openwhispr-install")
+    # llama.cpp gültig startet, ungültiger SHA wird ohne Prozess verworfen
+    assert started[-1][1][1:] == ["--app", "llamacpp", "--sha", "c" * 40]
+    ctrl._on_runner_done(0, started[-1][2])
+    assert ctrl._results["failed"] == ["llamacpp_update_one"]
+    assert ctrl._results["ok"] == 3
+    assert ctrl.busy is False
+
+
+def test_llama_item_is_automatic(qapp, monkeypatch):
+    import json as _json
+
+    from kernwacht.backend import updater as upd
+    from kernwacht.backend.updater import UpdaterService
+
+    fake = type("R", (), {"stdout": "version: 1.1.1-dev (build 1, commit 87fc32a)\n",
+                          "stderr": "", "returncode": 0})()
+    monkeypatch.setattr(upd, "tool_binary", lambda name: "/home/x/.local/bin/llama-server")
+    monkeypatch.setattr(upd, "run", lambda *a, **k: fake)
+    monkeypatch.setattr(upd, "http_get", lambda url, timeout=15, headers=None:
+                        _json.dumps({"sha": "d" * 40}).encode("utf-8"))
+    svc = UpdaterService()
+    item = svc._llama_update_item()
+    assert item is not None
+    assert item["manual"] is False
+    assert item["sha"] == "d" * 40
+    assert item["current"] == "87fc32a"
+
+
+def test_appimage_auto_with_zsync(qapp, tmp_path, monkeypatch):
+    from kernwacht.backend import updater as upd
+    from kernwacht.backend.updater import UpdaterService
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    appimage = tmp_path / "Demo.AppImage"
+    appimage.write_bytes(b"fake")
+    (tmp_path / "Demo.AppImage.zsync").write_text("fake")
+    monkeypatch.setattr(upd, "find_appimages", lambda: [{
+        "name": "Demo", "path": str(appimage), "source": "AppImage",
+        "kind": "manual", "icon": "", "has_zsync": True}])
+    monkeypatch.setattr(upd, "desktop_appimage_info", lambda dirs=None: {})
+    monkeypatch.setattr(upd, "which", lambda name: "/usr/bin/zsync" if name == "zsync" else None)
+
+    svc = UpdaterService()
+    items = svc._check_appimages()
+    assert items[0]["manual"] is False
+    assert items[0]["zsync_path"] == str(appimage) + ".zsync"
+
+    plan = svc.install_plan({"appimages": items}, {"appimages": True})
+    assert plan["steps"] == [("appimage_update_one", {
+        "zsync": str(appimage) + ".zsync", "path": str(appimage), "name": "Demo"})]

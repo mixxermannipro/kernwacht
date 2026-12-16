@@ -41,3 +41,18 @@ schneller geprüft, indem sie parallel im Hintergrund laufen.
      sicheres Entpacken.
    - Version 2.2.0, README und CHANGELOG aktualisieren; Branch pushen und
      Pull Request öffnen (nicht mergen).
+
+## Nachtrag: Vollautomatisch statt manuell
+
+Auf ausdrücklichen Wunsch wird nichts mehr eigenhändig aktualisiert:
+
+- OpenWhispr: Download des offiziellen tar.gz, sicheres Entpacken und
+  Prüfen als Benutzer, Austausch nach `/opt/OpenWhispr` über den neuen
+  Helfer-Schritt `openwhispr-install` (strenge Validierung, feste Pfade,
+  Rückrolle). Als Root wird nichts entpackt.
+- llama.cpp: feste GitHub-Fassung bauen (CMake, mit Vulkan-Fallback) und
+  nach `~/.local/bin` installieren, Dienst ggf. neu starten.
+- Weitere beschreibbare Electron-Apps: gleicher Archiv-Austausch lokal.
+- AppImages mit `.zsync`: Delta-Aktualisierung über `zsync`.
+- Alles läuft als Schritte der zentralen App (keine Hintergrund-Skripte,
+  die selbst installieren; der Hintergrund-Check meldet nur).

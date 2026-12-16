@@ -9,9 +9,13 @@ schneller.
   installierten Build mit der offiziellen Downloadseite und aktualisiert
   die App direkt (ohne Passwort, wenn der Installationsordner dir gehört) –
   mit Schutz gegen unsichere Archive und Rückroll-Möglichkeit.
-- Weitere eigenständige Apps mit eigenem Update-Kanal (Electron-Apps wie
-  OpenWhispr) und llama.cpp werden mit aktueller Version angezeigt und mit
-  klarer Anleitung als manuelle Updates erklärt, statt unsichtbar zu bleiben.
+- Weitere eigenständige Apps aktualisiert Kernwacht automatisch selbst:
+  Electron-Apps (z. B. OpenWhispr) aus ihrem offiziellen Archiv – bei
+  schreibgeschütztem Installationsordner über einen neuen, streng
+  geprüften Helfer-Schritt (`openwhispr-install`: feste Version, feste
+  Pfade, Austausch mit Rückrolle, kein Entpacken als Root) – und llama.cpp
+  durch Neubau der neuesten Fassung. AppImages mit `.zsync` werden per
+  Delta-Aktualisierung mitgezogen.
 - Alle Update-Quellen laufen jetzt parallel im Hintergrund (Systempakete,
   Flatpak-Apps und -Laufzeiten, Firmware, Werkzeuge, eigenständige Apps);
   Fortschritt wird als „x/y Quellen“ angezeigt. Firmware-Metadaten werden

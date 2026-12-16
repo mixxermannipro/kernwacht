@@ -300,7 +300,7 @@ def test_qml_all_views_and_signals_zero_warnings(qapp):
         root.setProperty("currentIndex", 0)
         qapp.processEvents()
         b.updates._on_checked({
-            "ts": 1796540000, "total": 9, "errors": [],
+            "ts": 1796540000, "total": 11, "errors": [],
             "dnf": [
                 {"name": "firefox.x86_64", "version": "136.0-1.fc45", "current": "135.0",
                  "is_app": True, "app_name": "Firefox", "icon": "firefox", "size": 60 * 1024 * 1024},
@@ -331,9 +331,20 @@ def test_qml_all_views_and_signals_zero_warnings(qapp):
                  "build": "2.41.1-6030960702128128", "dir": "/opt/antigravity"},
                 {"id": "standalone:open-whispr", "name": "OpenWhispr",
                  "current": "1.12.5", "version": "1.12.7", "source": "github",
-                 "app": "open-whispr", "manual": True, "icon": "open-whispr",
-                 "url": "https://github.com/OpenWhispr/openwhispr/releases/tag/v1.12.7",
-                 "hint": "Neue Version gefunden. Öffne die App und suche nach „Nach Updates suchen“."},
+                 "app": "open-whispr", "manual": False, "needs_root": True,
+                 "appkey": "openwhispr", "binary": "open-whispr", "icon": "open-whispr",
+                 "asset_url": "https://github.com/OpenWhispr/openwhispr/releases/download/v1.12.7/OpenWhispr-1.12.7-linux-x64.tar.gz",
+                 "asset_name": "OpenWhispr-1.12.7-linux-x64.tar.gz",
+                 "repo": "OpenWhispr/openwhispr", "dir": "/opt/OpenWhispr"},
+                {"id": "standalone:llama.cpp", "name": "llama.cpp (Werkzeuge)",
+                 "current": "87fc32a", "version": "3f380df", "source": "llamacpp",
+                 "app": "llama.cpp", "manual": False, "icon": "llama-server",
+                 "sha": "3f380dfaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+                {"id": "standalone:demoapp", "name": "DemoApp",
+                 "current": "1.0", "version": "2.0", "source": "github",
+                 "app": "demoapp", "manual": True, "icon": "demoapp",
+                 "url": "https://github.com/demo/demoapp/releases",
+                 "hint": "Neue Version gefunden. Öffne die App und suche nach Updates."},
             ],
             "appimages": [{
                 "id": "appimage:/home/demo/Applications/Demo.AppImage",

@@ -29,7 +29,11 @@ Kernwacht trennt lesende und schreibende Systemvorgänge:
 - Lesende Vorgänge laufen ohne Root-Rechte.
 - Schreibende Vorgänge laufen ausschließlich über feste Subkommandos des
   Helpers `kernwacht-helper` per `pkexec`.
-- Jede Argumentliste wird vor der Ausführung validiert.
+- Jede Argumentliste wird vor der Ausführung validiert. Das gilt auch für
+  `openwhispr-install` (nur Versionsnummer `X.Y.Z`, festes Ziel
+  `/opt/OpenWhispr`, feste Bereitstellung unter dem Benutzer-Cache;
+  der Helfer entpackt nichts, sondern tauscht nur den geprüften Baum aus
+  und rollt bei Fehlern zurück).
 - Drei getrennte Polkit-Aktionen begrenzen Update-, Verwaltungs- und
   Konfigurationsrechte.
 - Die Passwortfrei-Regel gilt nur für Updates, nur für den eingerichteten

@@ -166,6 +166,28 @@ def test_helper_script_blocks_protected_and_traversal():
     assert ph.build_argv("dnf-install", ["vlc; rm -rf /"]) is None
     assert ph.build_argv("dnf-install", []) is None
 
+    # OpenWhispr-Installation: nur Updates-Kategorie, nur schlichte Versionen
+    ow_argv = ph.build_argv("openwhispr-install", ["1.12.7"])
+    assert ow_argv is not None and ow_argv[1].endswith("kernwacht-helper-update")
+    assert ow_argv[-2:] == ["openwhispr-install", "1.12.7"]
+    assert ph.STARTER_FOR_ACTION["openwhispr-install"] == "kernwacht-helper-update"
+    assert "openwhispr-install" in ph.UPDATE_ACTIONS
+    assert "openwhispr-install" not in ph.MANAGE_ACTIONS
+    for evil in ["1.2", "v1.2.3", "1.2.3;id", "../1.2.3", "", "1.2.3.4", "a.b.c"]:
+        assert ph.build_argv("openwhispr-install", [evil]) is None, evil
+    # Bash-Helfer: ungültige Version und fehlende Kategorie werden abgewiesen
+    assert subprocess.run([helper, "openwhispr-install", "1.2.3; rm -rf /"],
+                          capture_output=True, text=True).returncode == 2
+    assert subprocess.run([helper, "openwhispr-install", "1.12.7"],
+                          capture_output=True, text=True).returncode == 2
+    # Starter der Verwaltungskategorie lässt den Schritt nicht durch
+    assert subprocess.run([man_shim, "openwhispr-install", "1.12.7"],
+                          capture_output=True, text=True).returncode == 2
+    # Ziel und Staging sind im Helfer fest verdrahtet und enthalten keine
+    # freien Pfadargumente des Aufrufers
+    assert '/opt/OpenWhispr' in txt
+    assert 'stage-openwhispr-' in txt
+
     svc_argv = ph.build_argv("service-restart", ["bluetooth.service"])
     assert svc_argv is not None and svc_argv[-2:] == ["service-restart", "bluetooth.service"]
     assert ph.build_argv("service-restart", ["bad;id"]) is None

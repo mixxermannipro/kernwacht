@@ -30,9 +30,12 @@ from .standalone import (ANTIGRAVITY_DIR, desktop_info_for_dir,
                          discover_app_update_configs, fetch_antigravity_release,
                          fetch_github_latest, fetch_generic_latest, http_get,
                          find_antigravity_install, is_newer_version,
-                         read_antigravity_installed, valid_antigravity_build,
-                         valid_antigravity_target, valid_antigravity_url,
-                         version_key)
+                         read_antigravity_installed, select_electron_tar_asset,
+                         valid_antigravity_build, valid_antigravity_target,
+                         valid_antigravity_url, valid_electron_binary_name,
+                         valid_electron_target, valid_generic_tar_url,
+                         valid_github_release_url, valid_llama_sha,
+                         valid_version_string, valid_zsync_path, version_key)
 from .util import (LAST_CHECK_FILE, Property, QObject, Signal, Slot,
                    append_update_log, run, save_json, tool_binary,
                    translate_error, valid_cargo_crate, valid_flatpak_ref,
@@ -618,8 +621,10 @@ class UpdaterService(QObject):
         appimages = results.get("appimages") or []
 
         auto_standalone = [it for it in standalone_items if not it.get("manual")]
+        auto_appimages = [it for it in (results.get("appimages") or [])
+                          if not it.get("manual")]
         if dnf_failed and fp_failed and rt_failed and not tool_items \
-                and not auto_standalone:
+                and not auto_standalone and not auto_appimages:
             raise RuntimeError("Prüfung fehlgeschlagen – keine Quelle konnte gelesen werden.")
 
         with ThreadPoolExecutor(max_workers=3) as pool:
@@ -635,7 +640,8 @@ class UpdaterService(QObject):
                     pass  # optionale Zusatzdaten – Einträge bleiben gültig
 
         total = (len(dnf_items) + len(flatpak_items) + len(runtime_items)
-                 + len(tool_items) + len(fw_items) + len(auto_standalone))
+                 + len(tool_items) + len(fw_items) + len(auto_standalone)
+                 + len(auto_appimages))
         result = {
             "ts": int(time.time()),
             "total": total,
@@ -1029,6 +1035,15 @@ class UpdaterService(QObject):
                 "manual": True,
                 "hint": _APPIMAGE_HINT,
             })
+        zsync_tool = which("zsync") or which("zsyncupdate")
+        for it in items:
+            zp = it["path"] + ".zsync"
+            if it.get("has_zsync") and zsync_tool and Path(zp).is_file():
+                it["manual"] = False
+                it["auto_install"] = True
+                it["zsync_path"] = zp
+            else:
+                it["manual"] = True
         items.sort(key=lambda it: it["name"].lower())
         return items
 
@@ -1131,45 +1146,94 @@ class UpdaterService(QObject):
                 if not current:
                     return None
                 provider = str(cfg.get("provider") or "").strip().lower()
-                latest_version = ""
-                latest_url = ""
-                source = provider or "eigenständig"
-                if provider == "github":
-                    latest = fetch_github_latest(str(cfg.get("owner") or ""),
-                                                 str(cfg.get("repo") or ""))
-                    latest_version = str(latest.get("version") or "")
-                    latest_url = str(latest.get("url") or "")
-                elif provider == "generic" and str(cfg.get("url") or "").strip():
-                    latest = fetch_generic_latest(str(cfg.get("url") or ""))
-                    latest_version = str(latest.get("version") or "")
-                    latest_url = str(latest.get("url") or "")
-                else:
-                    return None
-                if not latest_version or not is_newer_version(latest_version, current):
-                    return None
                 name = str(cfg.get("name") or cfg.get("package_name") or "Eigenständige App")
                 icon = str(cfg.get("desktop_icon") or cfg.get("package_name") or "").strip()
-                return {
+                binary = str(cfg.get("exec_program") or cfg.get("package_name") or "").strip()
+                writable = os.access(app_dir_str, os.W_OK) if app_dir_str else False
+                is_openwhispr = (str(cfg.get("package_name") or "").lower() == "open-whispr"
+                                 or os.path.basename(app_dir_str).lower() == "openwhispr")
+                base_item = {
                     "id": "standalone:" + (cfg.get("package_name") or name),
                     "name": name,
-                    "source": source,
                     "app": str(cfg.get("package_name") or name),
                     "kind": "standalone",
                     "current": current,
-                    "version": latest_version,
-                    "url": latest_url,
                     "dir": app_dir_str,
                     "target": app_dir_str,
                     "icon": icon,
                     "desktop": str(cfg.get("desktop") or ""),
-                    "manual": True,
-                    "auto_install": False,
-                    "hint": (f"Neue Version {latest_version} gefunden. Diese App "
-                             f"aktualisiert sich über ihren eigenen Kanal: Öffne sie "
-                             f"und suche nach „Nach Updates suchen“"
-                             + (f" oder lade sie herunter: {latest_url}" if latest_url else "")
-                             + "."),
+                    "binary": binary,
                 }
+                if provider == "github":
+                    owner = str(cfg.get("owner") or "")
+                    repo = str(cfg.get("repo") or "")
+                    latest = fetch_github_latest(owner, repo)
+                    latest_version = str(latest.get("version") or "")
+                    latest_url = str(latest.get("url") or "")
+                    if not latest_version or not is_newer_version(latest_version, current):
+                        return None
+                    asset = select_electron_tar_asset(latest.get("assets") or [])
+                    if (asset and binary and valid_electron_binary_name(binary)
+                            and (writable or is_openwhispr)):
+                        return {**base_item,
+                                "source": "github",
+                                "version": latest_version,
+                                "url": latest_url,
+                                "asset_url": str(asset.get("url") or ""),
+                                "asset_name": str(asset.get("name") or ""),
+                                "repo": f"{owner}/{repo}",
+                                "appkey": "openwhispr" if is_openwhispr else "generic",
+                                "needs_root": not writable,
+                                "manual": False,
+                                "auto_install": True,
+                                "hint": ""}
+                    return {**base_item,
+                            "source": "github",
+                            "version": latest_version,
+                            "url": latest_url,
+                            "manual": True,
+                            "auto_install": False,
+                            "hint": (f"Neue Version {latest_version} gefunden. Diese App "
+                                     f"aktualisiert sich über ihren eigenen Kanal: Öffne sie "
+                                     f"und suche nach „Nach Updates suchen“"
+                                     + (f" oder lade sie herunter: {latest_url}" if latest_url else "")
+                                     + ".")}
+                if provider == "generic" and str(cfg.get("url") or "").strip():
+                    feed_url = str(cfg.get("url") or "")
+                    latest = fetch_generic_latest(feed_url)
+                    latest_version = str(latest.get("version") or "")
+                    if not latest_version or not is_newer_version(latest_version, current):
+                        return None
+                    file_path = str(latest.get("path") or "")
+                    asset_url = ""
+                    if file_path.endswith(".tar.gz"):
+                        asset_url = feed_url.rstrip("/") + "/" + file_path.lstrip("/")
+                    if (asset_url and binary and valid_electron_binary_name(binary)
+                            and valid_generic_tar_url(asset_url) and writable):
+                        return {**base_item,
+                                "source": "generic",
+                                "version": latest_version,
+                                "url": feed_url,
+                                "asset_url": asset_url,
+                                "asset_name": file_path,
+                                "repo": "",
+                                "appkey": "generic",
+                                "needs_root": False,
+                                "manual": False,
+                                "auto_install": True,
+                                "hint": ""}
+                    return {**base_item,
+                            "source": "generic",
+                            "version": latest_version,
+                            "url": feed_url,
+                            "manual": True,
+                            "auto_install": False,
+                            "hint": (f"Neue Version {latest_version} gefunden. Diese App "
+                                     f"aktualisiert sich über ihren eigenen Kanal: Öffne sie "
+                                     f"und suche nach „Nach Updates suchen“"
+                                     + (f" oder lade sie herunter: {feed_url}" if feed_url else "")
+                                     + ".")}
+                return None
             except Exception:  # noqa: BLE001
                 return None
 
@@ -1228,12 +1292,10 @@ class UpdaterService(QObject):
             "dir": str(HOME / ".local" / "bin"),
             "target": str(HOME / ".local" / "bin"),
             "icon": "llama-server",
-            "manual": True,
-            "auto_install": False,
-            "hint": ("llama.cpp wird aus dem Quellcode gebaut und hat deshalb keinen "
-                     "automatischen Installer. Bitte baue die neueste Fassung selbst "
-                     "neu oder lade sie auf GitHub herunter: "
-                     "https://github.com/ggml-org/llama.cpp"),
+            "sha": sha,
+            "manual": False,
+            "auto_install": True,
+            "hint": "",
         }
 
     # ------------------------------------------------------- Installieren --
@@ -1321,12 +1383,13 @@ class UpdaterService(QObject):
             for name in names:
                 if validator(name):
                     plan.append((step_kind, {"name": name}))
-        # Eigenständige Apps: nur Antigravity wird automatisch installiert
-        # (URL, Build und Zielordner werden streng gegen die Whitelist geprüft).
+        # Eigenständige Apps: Antigravity direkt; Electron-Apps aus offiziellen
+        # Archiven (OpenWhispr als Bereitstellung + Helfer-Schritt); llama.cpp
+        # als Bau-Schritt. Alles wird streng gegen die Validatoren geprüft.
         sa_sel = selected.get("standalone")
         if sa_sel:
             sa_items = [it for it in (result.get("standalone") or [])
-                        if it.get("app") == "antigravity" and not it.get("manual")]
+                        if not it.get("manual")]
             known_sa = {str(it.get("id")): it for it in sa_items if it.get("id")}
             if sa_sel is True:
                 picked_sa = list(known_sa.values())
@@ -1335,17 +1398,89 @@ class UpdaterService(QObject):
             else:
                 picked_sa = []
             for it in picked_sa:
-                sa_url = str(it.get("url") or "")
-                sa_build = str(it.get("build") or "")
+                sa_name = str(it.get("name") or "Eigenständige App")
+                if it.get("app") == "antigravity":
+                    sa_url = str(it.get("url") or "")
+                    sa_build = str(it.get("build") or "")
+                    sa_target = str(it.get("dir") or it.get("target") or "")
+                    if (valid_antigravity_url(sa_url) and valid_antigravity_build(sa_build)
+                            and valid_antigravity_target(sa_target)):
+                        plan.append(("standalone_update_one", {
+                            "app": "antigravity",
+                            "url": sa_url,
+                            "build": sa_build,
+                            "dir": sa_target,
+                            "name": sa_name,
+                        }))
+                    continue
+                if it.get("source") == "llamacpp":
+                    sa_sha = str(it.get("sha") or "")
+                    if valid_llama_sha(sa_sha):
+                        plan.append(("llamacpp_update_one",
+                                     {"sha": sa_sha, "name": sa_name}))
+                    continue
+                asset_url = str(it.get("asset_url") or "")
+                if not asset_url:
+                    continue
+                sa_version = str(it.get("version") or "")
+                sa_binary = str(it.get("binary") or "")
                 sa_target = str(it.get("dir") or it.get("target") or "")
-                if (valid_antigravity_url(sa_url) and valid_antigravity_build(sa_build)
-                        and valid_antigravity_target(sa_target)):
-                    plan.append(("standalone_update_one", {
-                        "app": "antigravity",
-                        "url": sa_url,
-                        "build": sa_build,
+                sa_repo = str(it.get("repo") or "")
+                if sa_repo:
+                    parts = sa_repo.split("/")
+                    url_ok = (len(parts) == 2
+                              and valid_github_release_url(asset_url, parts[0], parts[1]))
+                else:
+                    url_ok = valid_generic_tar_url(asset_url)
+                if not (url_ok and valid_version_string(sa_version)
+                        and valid_electron_binary_name(sa_binary)
+                        and valid_electron_target(sa_target)):
+                    continue
+                if it.get("needs_root"):
+                    # Nur OpenWhispr: fester Zielordner, Bereitstellung + Helfer
+                    if str(it.get("appkey") or "") != "openwhispr":
+                        continue
+                    if os.path.normpath(sa_target) != "/opt/OpenWhispr":
+                        continue
+                    plan.append(("electron_stage_one", {
+                        "appkey": "openwhispr",
+                        "url": asset_url,
+                        "version": sa_version,
+                        "binary": sa_binary,
+                        "repo": sa_repo,
+                        "name": sa_name,
+                    }))
+                    plan.append(("openwhispr_install",
+                                 {"version": sa_version, "name": sa_name}))
+                else:
+                    plan.append(("electron_update_one", {
+                        "url": asset_url,
+                        "version": sa_version,
+                        "binary": sa_binary,
                         "dir": sa_target,
-                        "name": str(it.get("name") or "Google Antigravity"),
+                        "repo": sa_repo,
+                        "name": sa_name,
+                    }))
+        # AppImages: nur mit vorhandener .zsync-Datei und Werkzeug
+        ai_sel = selected.get("appimages")
+        if ai_sel:
+            ai_items = [it for it in (result.get("appimages") or [])
+                        if not it.get("manual") and it.get("zsync_path")]
+            known_ai = {str(it.get("id")): it for it in ai_items if it.get("id")}
+            if ai_sel is True:
+                picked_ai = list(known_ai.values())
+            elif isinstance(ai_sel, list):
+                picked_ai = [known_ai[str(x)] for x in ai_sel if str(x) in known_ai]
+            else:
+                picked_ai = []
+            for it in picked_ai:
+                zp = str(it.get("zsync_path") or "")
+                aipath = str(it.get("path") or "")
+                if valid_zsync_path(zp) and zp == aipath + ".zsync":
+                    plan.append(("appimage_update_one", {
+                        "zsync": zp,
+                        "path": aipath,
+                        "name": str(it.get("name") or "AppImage"),
                     }))
         fw_sel = selected.get("firmware")
         if fw_sel:

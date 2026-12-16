@@ -101,6 +101,51 @@ case "$cmd" in
     fwupdmgr refresh --force || true
     exec fwupdmgr update --assumeyes --no-reboot-check "$1"
     ;;
+  openwhispr-install)
+    # Argument: nur die Versionsnummer. Ziel (/opt/OpenWhispr) und der
+    # Bereitstellungsordner des aufrufenden Benutzers sind fest verdrahtet.
+    # Als Root wird nichts entpackt – nur der bereits geprüfte Baum wird
+    # ausgetauscht (mit Sicherung und Rückrolle bei Fehlern).
+    [[ $# -eq 1 ]] || usage
+    version="$1"
+    [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Ungültige Version." >&2; exit 2; }
+    require_action update
+    uid="${PKEXEC_UID:-}"
+    [[ "$uid" =~ ^[0-9]+$ ]] || { echo "Aufrufender Benutzer unbekannt." >&2; exit 2; }
+    user="$(id -un "$uid" 2>/dev/null)" || { echo "Benutzer existiert nicht." >&2; exit 2; }
+    home="$(getent passwd "$user" | cut -d: -f6)"
+    [[ -n "$home" && -d "$home" ]] || { echo "Benutzerordner unbekannt." >&2; exit 2; }
+    stage_root="$home/.cache/kernwacht/stage-openwhispr-$version"
+    stage="$stage_root/app"
+    target="/opt/OpenWhispr"
+    [[ -d "$stage" && ! -L "$stage" ]] || { echo "Bereitstellung fehlt." >&2; exit 1; }
+    [[ "$(stat -c %u "$stage_root")" == "$uid" ]] || { echo "Bereitstellung gehört nicht dem Benutzer." >&2; exit 2; }
+    [[ -x "$stage/open-whispr" && -f "$stage/resources/app.asar" ]] || { echo "Bereitstellung wirkt unvollständig." >&2; exit 2; }
+    [[ -d "$target" && ! -L "$target" && -f "$target/resources/app.asar" ]] || { echo "Installationsordner wirkt unvollständig." >&2; exit 2; }
+    backup="$(mktemp -d /opt/.kernwacht-openwhispr-backup.XXXXXX)"
+    moved_old=0
+    restore() {
+      if [[ "$moved_old" == 1 ]]; then
+        find "$target" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+        find "$backup" -mindepth 1 -maxdepth 1 -exec mv -t "$target" -- {} +
+      fi
+    }
+    shopt -s dotglob nullglob
+    for entry in "$target"/*; do
+      mv -- "$entry" "$backup/" || { restore; rm -rf "$backup"; echo "Sichern fehlgeschlagen." >&2; exit 1; }
+    done
+    moved_old=1
+    for entry in "$stage"/*; do
+      cp -a -- "$entry" "$target/" || { restore; rm -rf "$backup"; echo "Installieren fehlgeschlagen." >&2; exit 1; }
+    done
+    shopt -u dotglob nullglob
+    if [[ ! -x "$target/open-whispr" ]]; then restore; rm -rf "$backup"; echo "Programm fehlt nach der Installation." >&2; exit 1; fi
+    chown -R root:root "$target"
+    chmod 755 "$target/open-whispr"
+    rm -rf "$backup"
+    rm -rf "$stage_root"
+    echo "OpenWhispr $version wurde installiert."
+    ;;
   journal-vacuum)
     [[ $# -eq 0 ]] || usage
     require_action manage

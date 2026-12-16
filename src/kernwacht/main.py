@@ -32,6 +32,14 @@ from .backend.settings import SettingsService
 from .backend.updater import UpdaterService
 
 
+def _polkit_policy_present() -> bool:
+    """True, wenn die Polkit-Aktion für Kernwacht installiert ist (fehlerfest)."""
+    try:
+        return Path("/usr/share/polkit-1/actions/org.kernwacht.policy").is_file()
+    except OSError:
+        return False
+
+
 class Backend(QObject):
     """Sammelt alle Dienste für die QML-Oberfläche."""
 
@@ -61,7 +69,7 @@ class Backend(QObject):
     installer = Property("QObject*", lambda self: self._inst, constant=True)
     insightsList = Property("QVariantList", lambda self: self._insights, notify=insightsChanged)
     reclaimableList = Property("QVariantList", lambda self: self._reclaimable, notify=insightsChanged)
-    polkitInstalled = Property(bool, lambda self: Path("/usr/share/polkit-1/actions/org.kernwacht.policy").is_file(), notify=polkitStateChanged)
+    polkitInstalled = Property(bool, lambda self: _polkit_policy_present(), notify=polkitStateChanged)
     # Echter Systemzustand der Passwortfrei-Regel (kein lokales Flag)
     passwordlessEnabled = Property(bool, lambda self: _pw_enabled(), notify=passwordlessStateChanged)
     iconsReadyProp = Property(bool, lambda self: getattr(self, "_icons_ready", False), notify=iconsReadyChanged)

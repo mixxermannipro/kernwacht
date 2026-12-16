@@ -77,14 +77,22 @@ def passwordless_rule_content(username: str) -> str | None:
 
 
 def passwordless_enabled(username: str | None = None) -> bool:
-    """Prüft den ECHTEN Systemzustand: existiert die gültige Regel für diesen Benutzer?"""
-    user = username or current_username()
-    expected = passwordless_rule_content(user)
-    if expected is None or not POLKIT_RULE_PATH.is_file():
-        return False
+    """Prüft den ECHTEN Systemzustand: existiert die gültige Regel für diesen Benutzer?
+
+    Darf niemals werfen (diese Funktion hängt an einer QML-Property):
+    Auf manchen Systemen ist /etc/polkit-1/rules.d für Benutzer gesperrt
+    (PermissionError schon beim Prüfen der Datei) – dann gilt „aus“.
+    """
     try:
-        return POLKIT_RULE_PATH.read_text(encoding="utf-8") == expected
-    except OSError:
+        user = username or current_username()
+        expected = passwordless_rule_content(user)
+        if expected is None:
+            return False
+        try:
+            return POLKIT_RULE_PATH.read_text(encoding="utf-8") == expected
+        except OSError:
+            return False
+    except Exception:  # noqa: BLE001
         return False
 
 

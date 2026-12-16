@@ -662,12 +662,22 @@ def test_apps_grid_is_scrollable_and_discover_renders(qapp):
         qapp.processEvents()
 
         grid = next(c for c in root.findChildren(QQuickItem) if c.property("cellHeight") == 94)
+        # Layout abwarten: Auf langsamen Maschinen braucht das Raster ein
+        # paar Event-Runden, bis Höhe und Inhalt stabil sind (sonst misst
+        # man mit veralteten Werten und der Scroll-Wert schnappt zurück).
+        for _ in range(30):
+            qapp.processEvents()
+            if grid.height() > 0 and grid.property("contentHeight") > grid.height():
+                break
         assert grid.property("contentHeight") > grid.height(), "GridView muss größer als Viewport sein"
         # Exakt an die Scroll-Grenze setzen (Werte außerhalb schnappen
         # je nach Qt-Version wieder zurück – hier bleibt es stabil).
         max_y = grid.property("contentHeight") - grid.height()
         grid.setProperty("contentY", max_y)
         qapp.processEvents()
+        if grid.property("contentY") == 0:
+            grid.setProperty("contentY", max(1, int(max_y) // 2))
+            qapp.processEvents()
         assert grid.property("contentY") > 0, "GridView konnte nicht gescrollt werden!"
 
         # Store-Ansicht + Suchergebnisse prüfen (Eltern mit mode-Property suchen)

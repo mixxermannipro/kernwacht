@@ -1,5 +1,26 @@
 # Änderungsprotokoll
 
+## 2.2.0 – 2026-12-16
+
+Eigenständige Apps werden erkannt und die Update-Prüfung wird deutlich
+schneller.
+
+- Google Antigravity wird jetzt erkannt: Kernwacht vergleicht den
+  installierten Build mit der offiziellen Downloadseite und aktualisiert
+  die App direkt (ohne Passwort, wenn der Installationsordner dir gehört) –
+  mit Schutz gegen unsichere Archive und Rückroll-Möglichkeit.
+- Weitere eigenständige Apps mit eigenem Update-Kanal (Electron-Apps wie
+  OpenWhispr) und llama.cpp werden mit aktueller Version angezeigt und mit
+  klarer Anleitung als manuelle Updates erklärt, statt unsichtbar zu bleiben.
+- Alle Update-Quellen laufen jetzt parallel im Hintergrund (Systempakete,
+  Flatpak-Apps und -Laufzeiten, Firmware, Werkzeuge, eigenständige Apps);
+  Fortschritt wird als „x/y Quellen“ angezeigt. Firmware-Metadaten werden
+  nur bei erzwungener Neusuche erneut geladen.
+- Neuer Hintergründog-Check (systemd-User-Timer) prüft eigenständige Apps
+  mit und meldet verfügbare automatische Updates.
+- Tests für Erkennung, sicheres Entpacken und Austauschen, Installationsplan
+  und parallele Prüfung.
+
 ## 2.1.0 – 2026-12-16
 
 Updates vollständig erfassen, Icons zuverlässig anzeigen und die Bedienung

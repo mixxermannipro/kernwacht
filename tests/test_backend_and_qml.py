@@ -300,7 +300,7 @@ def test_qml_all_views_and_signals_zero_warnings(qapp):
         root.setProperty("currentIndex", 0)
         qapp.processEvents()
         b.updates._on_checked({
-            "ts": 1796540000, "total": 8, "errors": [],
+            "ts": 1796540000, "total": 9, "errors": [],
             "dnf": [
                 {"name": "firefox.x86_64", "version": "136.0-1.fc45", "current": "135.0",
                  "is_app": True, "app_name": "Firefox", "icon": "firefox", "size": 60 * 1024 * 1024},
@@ -322,6 +322,18 @@ def test_qml_all_views_and_signals_zero_warnings(qapp):
                 {"id": "rustup:stable-x86_64-unknown-linux-gnu",
                  "name": "stable-x86_64-unknown-linux-gnu", "current": "1.99.1",
                  "version": "1.100.1", "source": "rustup", "icon": "text-x-rust"},
+            ],
+            "standalone": [
+                {"id": "standalone:antigravity", "name": "Google Antigravity",
+                 "current": "2.40.0", "version": "2.41.1", "source": "antigravity",
+                 "app": "antigravity", "manual": False, "icon": "antigravity",
+                 "url": "https://storage.googleapis.com/antigravity-public/antigravity-hub/2.41.1-6030960702128128/linux-x64/Antigravity.tar.gz",
+                 "build": "2.41.1-6030960702128128", "dir": "/opt/antigravity"},
+                {"id": "standalone:open-whispr", "name": "OpenWhispr",
+                 "current": "1.12.5", "version": "1.12.7", "source": "github",
+                 "app": "open-whispr", "manual": True, "icon": "open-whispr",
+                 "url": "https://github.com/OpenWhispr/openwhispr/releases/tag/v1.12.7",
+                 "hint": "Neue Version gefunden. Öffne die App und suche nach „Nach Updates suchen“."},
             ],
             "appimages": [{
                 "id": "appimage:/home/demo/Applications/Demo.AppImage",

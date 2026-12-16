@@ -6,11 +6,15 @@ Kernwacht ist eine native Desktop-App für Fedora mit KDE Plasma 6. Sie bündelt
 die vier täglichen Systemaufgaben in einer klaren Oberfläche – ohne Electron,
 ohne WebView und ohne dauerhaft laufenden Hintergrunddienst.
 
-- **Updates** (Startseite) – prüft alle üblichen Update-Wege an einem Ort:
-  Systempakete (DNF5), Flatpak-Apps und -Laufzeiten, Geräte-Firmware,
-  global installierte npm- und Cargo-Werkzeuge sowie rustup-Toolchains.
-  Gefundene AppImages werden als manuell zu prüfende Programme mit Pfad
-  angezeigt. Alles ist frei auswählbar; mit Verlauf und Neustart-Hinweis.
+- **Updates** (Startseite) – prüft alle üblichen Update-Wege an einem Ort,
+  parallel und im Hintergrund: Systempakete (DNF5), Flatpak-Apps und
+  -Laufzeiten, Geräte-Firmware, global installierte npm- und Cargo-Werkzeuge
+  sowie rustup-Toolchains. Auch eigenständige Apps wie Google Antigravity
+  (automatische Aktualisierung ohne Passwort, wenn der Installationsordner
+  dir gehört) sowie weitere Electron-Apps mit eigenem Update-Kanal und
+  llama.cpp werden erkannt – Letztere mit klarer Anleitung zum manuellen
+  Update. Gefundene AppImages werden als manuell zu prüfende Programme mit
+  Pfad angezeigt. Alles ist frei auswählbar; mit Verlauf und Neustart-Hinweis.
 - **Apps** – Installierte Programme öffnen, aktualisieren oder entfernen und
   neue Apps aus Flathub und den Fedora-Quellen entdecken.
 - **Task-Manager** – Prozessor, Arbeitsspeicher und Speicherplatz als
@@ -116,6 +120,11 @@ GitHub Security Advisories des Projekts. Details stehen in
   sie lassen sich einzeln oder gesammelt aktualisieren.
 - **System & Sicherheit** – Fedora-Systempakete, Sicherheitshinweise werden
   hervorgehoben. Dafür fragt das System nach dem Administratorpasswort.
+- **Eigenständige Apps** – Google Antigravity wird gegen den offiziellen
+  Downloadserver geprüft und (wenn der Ordner dir gehört) direkt ohne
+  Passwort aktualisiert. Weitere installierte Apps mit eigenem Update-Kanal
+  (z. B. OpenWhispr) und llama.cpp werden mit aktueller Version und
+  verständlicher Anleitung zum manuellen Update angezeigt.
 - **Werkzeuge & Entwicklung** – global installierte npm-Pakete, mit Cargo
   installierte Werkzeuge und rustup-Toolchains. Sie werden ohne Passwort im
   Benutzerordner aktualisiert; Cargo-Versionen werden mit crates.io

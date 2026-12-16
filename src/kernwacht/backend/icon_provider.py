@@ -26,6 +26,10 @@ _SIZE_RANK = {sz: idx for idx, sz in enumerate(_PREFERRED_SIZES)}
 
 # Bekannte Zuordnungen für Werkzeuge und Desktop-Verknüpfungen ohne eigenes Theme-Icon
 _ICON_ALIASES = {
+    "google antigravity": "antigravity",
+    "openwhispr": "open-whispr",
+    "llama.cpp": "text-x-rust",
+    "llama-server": "text-x-rust",
     "code": "vscode",
     "com.microsoft.vscode": "vscode",
     "com.microsoft.vscode.urlhandler": "vscode",

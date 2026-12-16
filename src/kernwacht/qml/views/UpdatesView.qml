@@ -30,6 +30,7 @@ ColumnLayout {
     property var selFw: ({})
     property var selRuntime: ({})
     property var selTools: ({})
+    property var selStandalone: ({})
 
     readonly property bool busy: backend.installer.busy
     readonly property real activeProgress: {
@@ -45,6 +46,9 @@ ColumnLayout {
     readonly property var fpItems: result && result.flatpak ? root.toArr(result.flatpak) : []
     readonly property var runtimeItems: result && result.flatpak_runtimes ? root.toArr(result.flatpak_runtimes) : []
     readonly property var toolItems: result && result.tools ? root.toArr(result.tools) : []
+    readonly property var standaloneItems: result && result.standalone ? root.toArr(result.standalone) : []
+    readonly property var autoStandaloneItems: root.standaloneItems.filter(function (x) { return !x.manual })
+    readonly property var manualStandaloneItems: root.standaloneItems.filter(function (x) { return !!x.manual })
     readonly property var appImageItems: result && result.appimages ? root.toArr(result.appimages) : []
     readonly property var skippedSources: result && result.skipped ? root.toArr(result.skipped) : []
     readonly property var fwItems: result && result.firmware ? root.toArr(result.firmware) : []
@@ -88,6 +92,11 @@ ColumnLayout {
             t[x.id || (x.source + ":" + x.name)] = true
         })
         root.selTools = t
+        var sa = {}
+        if (res.standalone) root.toArr(res.standalone).forEach(function (x, i) {
+            if (!x.manual) sa[root.standaloneKey(x, i)] = true
+        })
+        root.selStandalone = sa
     }
 
     function fmtBytes(bytes) {
@@ -115,6 +124,7 @@ ColumnLayout {
         n += Object.keys(selFw).filter(function (k) { return selFw[k] }).length
         n += Object.keys(selRuntime).filter(function (k) { return selRuntime[k] }).length
         n += Object.keys(selTools).filter(function (k) { return selTools[k] }).length
+        n += Object.keys(selStandalone).filter(function (k) { return selStandalone[k] }).length
         return n
     }
 
@@ -142,6 +152,11 @@ ColumnLayout {
             t[x.id || (x.source + ":" + x.name)] = on
         })
         root.selTools = t
+        var sa = {}
+        root.autoStandaloneItems.forEach(function (x, i) {
+            sa[root.standaloneKey(x, i)] = on
+        })
+        root.selStandalone = sa
     }
 
     function toggleDnf(name) {
@@ -160,6 +175,15 @@ ColumnLayout {
     }
     function toggleTool(key) {
         var o = Object.assign({}, selTools); o[key] = !o[key]; selTools = o
+    }
+    function standaloneKey(x, i) { return x.id || ("standalone:" + (x.app || x.name || i)) }
+    function toggleStandalone(key) {
+        var o = Object.assign({}, selStandalone); o[key] = !o[key]; selStandalone = o
+    }
+    function setGroupStandalone(items, on) {
+        var o = Object.assign({}, selStandalone)
+        items.forEach(function (x, i) { o[root.standaloneKey(x, i)] = on })
+        selStandalone = o
     }
     function setGroupRuntime(items, on) {
         var o = Object.assign({}, selRuntime)
@@ -205,6 +229,8 @@ ColumnLayout {
         sel.npm = toolSel.filter(function (x) { return x.source === "npm" }).map(function (x) { return x.name })
         sel.cargo = toolSel.filter(function (x) { return x.source === "cargo" }).map(function (x) { return x.name })
         sel.rustup = toolSel.filter(function (x) { return x.source === "rustup" }).map(function (x) { return x.name })
+        var saSel = root.autoStandaloneItems.filter(function (x, i) { return !!selStandalone[root.standaloneKey(x, i)] })
+        sel.standalone = saSel.map(function (x, i) { return root.standaloneKey(x, i) })
         // Firmware: IDs verwenden, Platzhalter (fw0 …) auf "alle bekannten IDs" auflösen
         if (sel.firmware.length > 0 && sel.firmware.every(function (k) { return k.indexOf("fw") === 0 })) {
             sel.firmware = root.fwItems.map(function (x) { return x.id || "" }).filter(function (x) { return x.length > 0 })
@@ -246,10 +272,12 @@ ColumnLayout {
         }
         function onCheckProgress(msg) {
             root.statusText = msg
-            if (msg.indexOf("Apps und System") >= 0) root.checkProgressFrac = 0.25
+            if (msg.indexOf("parallel") >= 0) root.checkProgressFrac = 0.18
+            else if (msg.indexOf("Systempakete") >= 0) root.checkProgressFrac = 0.30
             else if (msg.indexOf("Flatpak") >= 0) root.checkProgressFrac = 0.45
-            else if (msg.indexOf("Firmware") >= 0) root.checkProgressFrac = 0.65
-            else if (msg.indexOf("Werkzeuge") >= 0) root.checkProgressFrac = 0.82
+            else if (msg.indexOf("Firmware") >= 0) root.checkProgressFrac = 0.58
+            else if (msg.indexOf("Werkzeuge") >= 0) root.checkProgressFrac = 0.68
+            else if (msg.indexOf("eigenständige") >= 0) root.checkProgressFrac = 0.80
             else if (msg.indexOf("AppImages") >= 0) root.checkProgressFrac = 0.92
         }
         function onCheckFailed(msg) {
@@ -378,6 +406,7 @@ ColumnLayout {
                                         + (root.securityCount > 0 ? " (" + root.securityCount + "× Sicherheit)" : ""))
                                 if (root.toolItems.length > 0) parts.push(root.toolItems.length + " Werkzeuge")
                                 if (root.fwItems.length > 0) parts.push(root.fwItems.length + " Geräte-Firmware")
+                                if (root.autoStandaloneItems.length > 0) parts.push(root.autoStandaloneItems.length + " eigenständige Apps")
                                 return parts.join(" · ")
                             }
                             font.family: Theme.fontFamily
@@ -854,6 +883,176 @@ ColumnLayout {
                                 font.pixelSize: 10
                                 font.weight: Font.DemiBold
                                 color: Theme.accent
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ------------------------------------------------------------ Eigenständige Apps
+            Card {
+                visible: root.standaloneItems.length > 0
+                Layout.fillWidth: true
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 10
+                    AppleCheckBox {
+                        visible: root.autoStandaloneItems.length > 0
+                        checked: root.groupAllOn(root.autoStandaloneItems, function (x, i) {
+                            return !!root.selStandalone[root.standaloneKey(x, i)]
+                        })
+                        onToggled: (on) => root.setGroupStandalone(root.autoStandaloneItems, on)
+                    }
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 1
+                        Text {
+                            text: "Eigenständige Apps"
+                            font.family: Theme.fontFamily
+                            font.pixelSize: 16
+                            font.weight: Font.DemiBold
+                            color: Theme.textPrimary
+                        }
+                        Text {
+                            text: "Programme außerhalb von Fedora und Flatpak (z. B. Google Antigravity). "
+                                + "Antigravity wird direkt in deinem Benutzerordner aktualisiert – "
+                                + "für die anderen zeigt Kernwacht den neuen Stand und erklärt den nächsten Schritt."
+                            font.family: Theme.fontFamily
+                            font.pixelSize: 12
+                            color: Theme.textSecondary
+                            wrapMode: Text.WordWrap
+                            Layout.fillWidth: true
+                        }
+                    }
+                    Text {
+                        text: root.autoStandaloneItems.length + (root.autoStandaloneItems.length === 1 ? " Update" : " Updates")
+                        font.family: Theme.fontFamily
+                        font.pixelSize: 12
+                        color: Theme.textSecondary
+                    }
+                }
+
+                Repeater {
+                    model: root.autoStandaloneItems
+                    delegate: RowLayout {
+                        required property var modelData
+                        required property int index
+                        Layout.fillWidth: true
+                        spacing: 10
+                        AppleCheckBox {
+                            checked: !!root.selStandalone[root.standaloneKey(modelData, index)]
+                            onToggled: root.toggleStandalone(root.standaloneKey(modelData, index))
+                        }
+                        AppIcon {
+                            iconName: modelData.icon || "application-x-executable"
+                            label: modelData.name || modelData.app || "App"
+                            iconSize: 36
+                        }
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 1
+                            Text {
+                                text: modelData.name || modelData.app || "Eigenständige App"
+                                font.family: Theme.fontFamily
+                                font.pixelSize: 14
+                                font.weight: Font.Medium
+                                color: Theme.textPrimary
+                                elide: Text.ElideRight
+                                Layout.fillWidth: true
+                            }
+                            Text {
+                                text: (modelData.current && modelData.current.length > 0
+                                    ? modelData.current + " → " + modelData.version
+                                    : modelData.version)
+                                    + " · kein Passwort nötig"
+                                font.family: Theme.fontFamily
+                                font.pixelSize: 12
+                                color: Theme.textSecondary
+                                elide: Text.ElideRight
+                                Layout.fillWidth: true
+                            }
+                        }
+                    }
+                }
+
+                Repeater {
+                    model: root.manualStandaloneItems
+                    delegate: ColumnLayout {
+                        required property var modelData
+                        required property int index
+                        Layout.fillWidth: true
+                        spacing: 2
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 10
+                            AppIcon {
+                                iconName: modelData.icon || "application-x-executable"
+                                label: modelData.name || modelData.app || "App"
+                                iconSize: 36
+                            }
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 1
+                                Text {
+                                    text: modelData.name || modelData.app || "Eigenständige App"
+                                    font.family: Theme.fontFamily
+                                    font.pixelSize: 14
+                                    font.weight: Font.Medium
+                                    color: Theme.textPrimary
+                                    elide: Text.ElideRight
+                                    Layout.fillWidth: true
+                                }
+                                Text {
+                                    text: (modelData.current && modelData.current.length > 0
+                                        ? modelData.current + " → " + modelData.version
+                                        : modelData.version)
+                                        + " · bitte selbst aktualisieren"
+                                    font.family: Theme.fontFamily
+                                    font.pixelSize: 12
+                                    color: Theme.textSecondary
+                                    elide: Text.ElideRight
+                                    Layout.fillWidth: true
+                                }
+                            }
+                            Rectangle {
+                                implicitWidth: manualStandaloneTxt.implicitWidth + 14
+                                implicitHeight: 19
+                                radius: 9
+                                color: Qt.alpha(Theme.warn, 0.16)
+                                Text {
+                                    id: manualStandaloneTxt
+                                    anchors.centerIn: parent
+                                    text: "Manuell"
+                                    font.family: Theme.fontFamily
+                                    font.pixelSize: 10
+                                    font.weight: Font.DemiBold
+                                    color: Theme.warn
+                                }
+                            }
+                        }
+                        Text {
+                            visible: (modelData.hint || "").length > 0
+                            text: "So geht’s: " + (modelData.hint || "")
+                            font.family: Theme.fontFamily
+                            font.pixelSize: 12
+                            color: Theme.textSecondary
+                            wrapMode: Text.WordWrap
+                            Layout.fillWidth: true
+                            Layout.leftMargin: 46
+                        }
+                        Text {
+                            visible: (modelData.url || "").length > 0
+                            text: "Hersteller-Seite öffnen"
+                            font.family: Theme.fontFamily
+                            font.pixelSize: 12
+                            font.weight: Font.Medium
+                            color: Theme.accent
+                            Layout.leftMargin: 46
+                            MouseArea {
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: Qt.openUrlExternally(modelData.url)
                             }
                         }
                     }

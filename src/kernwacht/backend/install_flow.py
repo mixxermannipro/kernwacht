@@ -9,11 +9,15 @@ from __future__ import annotations
 
 import os
 import re
+import sys
 from pathlib import Path
 
 from PySide6.QtCore import QObject, Property, Signal, Slot
 
 from .process_runner import UserRunner
+from .standalone import (valid_antigravity_build,
+                                   valid_antigravity_target,
+                                   valid_antigravity_url)
 from .privileged_helper import PrivilegedRunner
 from .util import (HOME, append_update_log, tool_binary, valid_cargo_crate,
                    valid_npm_package, valid_rustup_target)
@@ -286,6 +290,32 @@ class InstallController(QObject):
                 self.log.emit(f"rustup nicht verfügbar oder ungültiges Ziel: {name}")
                 self._record(kind, False)
                 self._next()
+        elif kind == "standalone_update_one":
+            payload = payload or {}
+            app = str(payload.get("app", ""))
+            url = str(payload.get("url", ""))
+            build = str(payload.get("build", ""))
+            target = str(payload.get("dir") or payload.get("target", ""))
+            name = str(payload.get("name", "") or "Google Antigravity")
+            script = self._standalone_script()
+            if (app == "antigravity" and script is not None
+                    and valid_antigravity_url(url) and valid_antigravity_build(build)
+                    and valid_antigravity_target(target)):
+                self._runner_kind = kind
+                label = f"Aktualisiere {name} …"
+                if not self._runner.start(
+                        sys.executable,
+                        [str(script), "--app", "antigravity", "--url", url,
+                         "--build", build, "--dir", target],
+                        label):
+                    self._runner_kind = ""
+                    self._record(kind, False)
+                    self._next()
+            else:
+                self.log.emit("Eigenständige App konnte nicht aktualisiert werden "
+                              "(ungültige Angaben oder Skript fehlt).")
+                self._record(kind, False)
+                self._next()
         elif kind == "firmware":
             self._start_helper("fwupd-update", [])
         elif kind == "firmware_one":
@@ -350,6 +380,24 @@ class InstallController(QObject):
             return
         self._rm_active = True
         self._runner.start("rm", ["-rf", str(p)], f"Entferne {Path(path).name} …")
+
+    def _standalone_script(self) -> Path | None:
+        """Findet das Standalone-Update-Skript (Repo, flache Kopie, System)."""
+        here = Path(__file__).resolve()
+        candidates = [
+            Path("/usr/libexec/kernwacht-standalone-update.py"),
+            HOME / ".local" / "share" / "kernwacht" / "kernwacht-standalone-update.py",
+            here.parent.parent / "data" / "kernwacht-standalone-update.py",
+            here.parent.parent / "kernwacht-standalone-update.py",
+            here.parent.parent.parent / "data" / "kernwacht-standalone-update.py",
+        ]
+        for cand in candidates:
+            try:
+                if cand.is_file():
+                    return cand
+            except OSError:
+                continue
+        return None
 
     def _start_helper(self, subcommand: str, args: list[str]) -> None:
         self._active_helper_cmd = subcommand
@@ -424,6 +472,7 @@ class InstallController(QObject):
                 "npm_update_one": "npm-Werkzeuge",
                 "cargo_update_one": "Cargo-Werkzeuge",
                 "rustup_update_one": "Rust-Toolchains",
+                "standalone_update_one": "Eigenständige Apps",
             }
             if kind in counts:
                 append_update_log({"source": counts[kind], "count": 1})

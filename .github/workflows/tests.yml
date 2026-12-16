@@ -27,6 +27,10 @@ jobs:
           bash -n src/kernwacht/data/kernwacht-helper-manage
           bash -n src/kernwacht/data/kernwacht-helper-configure
           bash -n install.sh
+      - name: VS-Code-Icon bereitstellen (wie auf einem Desktop mit VS Code)
+        run: |
+          mkdir -p ~/.local/share/icons/hicolor/scalable/apps
+          cp src/kernwacht/data/kernwacht.svg ~/.local/share/icons/hicolor/scalable/apps/vscode.svg
       - name: Tests ausführen
         env:
           QT_QPA_PLATFORM: offscreen

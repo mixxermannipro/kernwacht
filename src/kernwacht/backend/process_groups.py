@@ -11,7 +11,9 @@ Alles sind reine Funktionen → einfach testbar.
 """
 from __future__ import annotations
 
+import configparser
 import re
+import shlex
 from pathlib import Path
 
 # systemd-Scope-Muster: "app-<id>-<instanz>.scope" bzw. "flatpak-<id>-<instanz>.scope"
@@ -102,12 +104,12 @@ def _is_systemish(base: str, is_user: bool) -> bool:
     return False
 
 
-def desktop_name_map() -> dict[str, str]:
-    """Executable-Basisname → freundlicher Name aus Desktop-Dateien (gecacht)."""
-    cache = getattr(desktop_name_map, "_cache", None)
-    if cache is not None:
-        return cache
-    cache = {}
+def _desktop_maps() -> tuple[dict[str, str], dict[str, str]]:
+    """Executable-Basisname → (freundlicher Name, Icon-Name) aus Desktop-Dateien."""
+    cached = getattr(_desktop_maps, "_cache", None)
+    if cached is not None:
+        return cached
+    best: dict[str, tuple[tuple, str, str]] = {}
     for d in DESKTOP_DIRS:
         try:
             files = sorted(d.glob("*.desktop"))
@@ -115,19 +117,24 @@ def desktop_name_map() -> dict[str, str]:
             continue
         for f in files:
             try:
-                exec_line = ""
-                name_line = ""
-                for line in f.read_text(errors="replace").splitlines():
-                    if line.startswith("Exec=") and not exec_line:
-                        exec_line = line[5:].strip()
-                    elif line.startswith("Name=") and not name_line:
-                        name_line = line[5:].strip()
-                    if exec_line and name_line:
-                        break
-                if not exec_line:
+                cp = configparser.ConfigParser(interpolation=None, strict=False)
+                cp.optionxform = str
+                with open(f, encoding="utf-8", errors="replace") as fh:
+                    cp.read_string("[Desktop Entry]\n" + fh.read())
+                if "Desktop Entry" not in cp:
                     continue
-                # %-Platzhalter und Kommando-Präfixe (env, nice, …) entfernen
-                tokens = [t for t in exec_line.split() if not t.startswith("%")]
+                e = cp["Desktop Entry"]
+                if e.getboolean("NoDisplay", fallback=False):
+                    continue
+                name_line = e.get("Name", "").strip()
+                exec_line = e.get("Exec", "").strip()
+                icon_line = e.get("Icon", "").strip()
+                if not exec_line or not name_line:
+                    continue
+                try:
+                    tokens = [t for t in shlex.split(exec_line) if not t.startswith("%")]
+                except ValueError:
+                    tokens = [t for t in exec_line.split() if not t.startswith("%")]
                 if tokens and tokens[0] in ("env", "nice", "ionice", "setsid"):
                     tokens = tokens[1:]
                     while tokens and "=" in tokens[0] and not tokens[0].startswith("/"):
@@ -136,12 +143,34 @@ def desktop_name_map() -> dict[str, str]:
                     continue
                 base = tokens[0].rsplit("/", 1)[-1]
                 base = _TRAILING_NUM_RE.sub("", base)
-                if base and name_line and base not in cache:
-                    cache[base] = name_line
-            except OSError:
+                if not base:
+                    continue
+                icon = icon_line or base
+                # Kürzerer, klarer Name gewinnt (z. B. „Visual Studio Code“ statt URL-Handler)
+                score = (
+                    1 if "url handler" in name_line.lower() else 0,
+                    1 if ".urlhandler" in f.name.lower() else 0,
+                    len(name_line), name_line.lower(), f.name,
+                )
+                prev = best.get(base)
+                if prev is None or score < prev[0]:
+                    best[base] = (score, name_line, icon)
+            except (OSError, configparser.Error, KeyError, ValueError):
                 continue
-    desktop_name_map._cache = cache
-    return cache
+    names = {base: val[1] for base, val in best.items()}
+    icons = {base: val[2] for base, val in best.items()}
+    _desktop_maps._cache = (names, icons)
+    return names, icons
+
+
+def desktop_name_map() -> dict[str, str]:
+    """Executable-Basisname → freundlicher Name aus Desktop-Dateien (gecacht)."""
+    return _desktop_maps()[0]
+
+
+def desktop_icon_map() -> dict[str, str]:
+    """Executable-Basisname → Icon-Name aus Desktop-Dateien (gecacht)."""
+    return _desktop_maps()[1]
 
 
 def group_processes(procs: list[dict], own_pid: int | None = None) -> list[dict]:
@@ -155,6 +184,7 @@ def group_processes(procs: list[dict], own_pid: int | None = None) -> list[dict]
     from .resource_advisor import _is_protected_proc
 
     names = desktop_name_map()
+    icons = desktop_icon_map()
     groups: dict[str, dict] = {}
     order: list[str] = []
 
@@ -172,7 +202,7 @@ def group_processes(procs: list[dict], own_pid: int | None = None) -> list[dict]
         elif is_user and not _is_systemish(base, is_user) and base:
             key = "exe:" + base.lower()
             display = names.get(base, base)
-            icon = base
+            icon = icons.get(base, base)
             kind = "app"
         else:
             key = "system"

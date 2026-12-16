@@ -162,6 +162,104 @@ def test_icon_provider_resolves_system_icons(qapp):
         assert Path(resolved).is_file()
 
 
+def test_icon_provider_runtime_tools_and_normalization(qapp):
+    from kernwacht.backend.icon_provider import (
+        normalize_icon_name, resolve_icon, _fallback_icon_for,
+    )
+
+    assert normalize_icon_name("runtime/org.freedesktop.Platform/x86_64/25.08") == \
+        "org.freedesktop.Platform"
+    assert normalize_icon_name("org.gnome.Platform/x86_64/47") == "org.gnome.Platform"
+    assert normalize_icon_name("org.gnome.Nautilus.desktop") == "org.gnome.Nautilus"
+    assert normalize_icon_name("firefox.png") == "firefox"
+    assert normalize_icon_name("  ") == ""
+
+    assert _fallback_icon_for("org.freedesktop.Platform") == "application-x-addon"
+    assert _fallback_icon_for("org.freedesktop.Platform.GL") == "video-display"
+    assert _fallback_icon_for("npm") == "package-x-generic"
+    assert _fallback_icon_for("cargo-audit") == "text-x-rust"
+    assert _fallback_icon_for("code") == "vscode"
+
+    for name in (
+        "runtime/org.freedesktop.Platform/x86_64/25.08",
+        "org.freedesktop.Sdk",
+        "org.gtk.Gtk3theme.Breeze",
+        "npm",
+        "cargo-audit",
+        "code",
+    ):
+        resolved = resolve_icon(name)
+        assert resolved is not None, f"Icon nicht gefunden: {name}"
+        assert Path(resolved).is_file()
+
+
+def test_backend_icon_cache_clears_on_theme_and_refresh(qapp, monkeypatch):
+    from kernwacht.main import Backend
+
+    b = Backend()
+    b._icons_ready = True
+    b._icon_url_cache = {}
+    url = b.iconUrlThemed("npm", False)
+    assert url.startswith("file://")
+    assert ("npm", False) in b._icon_url_cache
+    rev = b.iconRevision
+
+    # Theme-Wechsel leert den Cache und erhöht die Revision
+    b.settings._cfg["theme"] = "dark" if (b.settings.value("theme") or "dark") == "light" else "light"
+    b.settings.changed.emit()
+    assert b._icon_url_cache == {}
+    assert b.iconRevision == rev + 1
+
+    # Neuer Cache-Eintrag nach dem Wechsel
+    assert b.iconUrlThemed("npm", True).startswith("file://")
+    b._on_icons_preloaded()
+    assert b._icon_url_cache == {}
+    assert b.iconRevision == rev + 2
+
+
+def test_install_controller_tool_steps_and_validation(qapp, monkeypatch):
+    from kernwacht.backend import install_flow as flow
+    from kernwacht.backend.install_flow import InstallController
+
+    monkeypatch.setattr(flow, "tool_binary", lambda name: f"/fake/bin/{name}")
+    ctrl = InstallController()
+    started = []
+
+    def fake_start(exe, args, label):
+        started.append((exe, args, label))
+        return True
+
+    ctrl._runner.start = fake_start
+    ctrl._busy = True
+    ctrl._queue = [
+        ("npm_update_one", {"name": "npm"}),
+        ("npm_update_one", {"name": "evil; rm -rf /"}),
+        ("cargo_update_one", {"name": "cargo-audit"}),
+        ("rustup_update_one", {"name": "stable-x86_64-unknown-linux-gnu"}),
+        ("rustup_update_one", {"name": "rustup"}),
+    ]
+    ctrl._results = {"ok": 0, "failed": [], "kind": "updates"}
+    ctrl._runner_kind = ""
+    ctrl._next()
+    # Erster gültiger Schritt startet den Runner und wartet auf dessen Signal
+    assert started[-1] == ("/fake/bin/npm", ["install", "-g", "--no-fund", "--no-audit", "npm@latest"],
+                           "Aktualisiere npm-Werkzeug npm …")
+    ctrl._on_runner_done(0, started[-1][2])
+    # Ungültiger Name startet keinen Prozess, wird als Fehlschlag gezählt und übersprungen
+    assert ctrl._results["failed"] == ["npm_update_one"]
+    assert started[-1] == ("/fake/bin/cargo", ["install", "--force", "cargo-audit"],
+                           "Aktualisiere Cargo-Werkzeug cargo-audit …")
+    ctrl._on_runner_done(0, started[-1][2])
+    assert started[-1] == ("/fake/bin/rustup", ["update", "stable-x86_64-unknown-linux-gnu"],
+                           "Aktualisiere Rust-Toolchain stable-x86_64-unknown-linux-gnu …")
+    ctrl._on_runner_done(0, started[-1][2])
+    assert started[-1] == ("/fake/bin/rustup", ["self", "update"], "Aktualisiere rustup …")
+    ctrl._on_runner_done(0, started[-1][2])
+    assert ctrl.busy is False
+    assert ctrl._results["ok"] == 4
+    assert len(started) == 4
+
+
 def test_qml_all_views_and_signals_zero_warnings(qapp):
     from PySide6.QtCore import qInstallMessageHandler
     from PySide6.QtQml import QQmlApplicationEngine
@@ -202,7 +300,7 @@ def test_qml_all_views_and_signals_zero_warnings(qapp):
         root.setProperty("currentIndex", 0)
         qapp.processEvents()
         b.updates._on_checked({
-            "ts": 1796540000, "total": 4, "errors": [],
+            "ts": 1796540000, "total": 8, "errors": [],
             "dnf": [
                 {"name": "firefox.x86_64", "version": "136.0-1.fc45", "current": "135.0",
                  "is_app": True, "app_name": "Firefox", "icon": "firefox", "size": 60 * 1024 * 1024},
@@ -210,6 +308,27 @@ def test_qml_all_views_and_signals_zero_warnings(qapp):
             ],
             "flatpak": [{"app_id": "org.localsend.localsend_app", "name": "LocalSend",
                          "version": "1.19.0", "current": "1.18.0", "scope": "user", "size": ""}],
+            "flatpak_runtimes": [{
+                "id": "flatpak-runtime:user:org.freedesktop.Platform/x86_64/25.08",
+                "ref": "org.freedesktop.Platform/x86_64/25.08",
+                "app_id": "org.freedesktop.Platform", "name": "Freedesktop Platform",
+                "version": "25.08.2", "current": "25.08.1", "scope": "user", "origin": "flathub",
+            }],
+            "tools": [
+                {"id": "npm:npm", "name": "npm", "current": "11.20.0", "version": "12.2.3",
+                 "source": "npm", "icon": "package-x-generic"},
+                {"id": "cargo:cargo-audit", "name": "cargo-audit", "current": "0.22.2",
+                 "version": "0.23.0", "source": "cargo", "icon": "text-x-rust"},
+                {"id": "rustup:stable-x86_64-unknown-linux-gnu",
+                 "name": "stable-x86_64-unknown-linux-gnu", "current": "1.99.1",
+                 "version": "1.100.1", "source": "rustup", "icon": "text-x-rust"},
+            ],
+            "appimages": [{
+                "id": "appimage:/home/demo/Applications/Demo.AppImage",
+                "name": "Demo", "path": "/home/demo/Applications/Demo.AppImage",
+                "manual": True, "has_zsync": False,
+            }],
+            "skipped": ["snap (nicht installiert)"],
             "firmware": [{"name": "System Firmware", "current": "1.0", "release": "1.1", "id": "fw1"}],
             "reboot": True,
         })

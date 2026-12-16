@@ -28,6 +28,8 @@ ColumnLayout {
     property var selDnf: ({})
     property var selFp: ({})
     property var selFw: ({})
+    property var selRuntime: ({})
+    property var selTools: ({})
 
     readonly property bool busy: backend.installer.busy
     readonly property real activeProgress: {
@@ -41,7 +43,12 @@ ColumnLayout {
     readonly property var appDnfItems: root.dnfItems.filter(function (x) { return x.is_app })
     readonly property var systemDnfItems: root.dnfItems.filter(function (x) { return !x.is_app })
     readonly property var fpItems: result && result.flatpak ? root.toArr(result.flatpak) : []
+    readonly property var runtimeItems: result && result.flatpak_runtimes ? root.toArr(result.flatpak_runtimes) : []
+    readonly property var toolItems: result && result.tools ? root.toArr(result.tools) : []
+    readonly property var appImageItems: result && result.appimages ? root.toArr(result.appimages) : []
+    readonly property var skippedSources: result && result.skipped ? root.toArr(result.skipped) : []
     readonly property var fwItems: result && result.firmware ? root.toArr(result.firmware) : []
+    readonly property int appsCount: root.fpItems.length + root.appDnfItems.length
     readonly property int securityCount: root.systemDnfItems.filter(function (x) { return x.security }).length
     readonly property int systemTotalSize: {
         var s = 0
@@ -71,6 +78,16 @@ ColumnLayout {
         var w = {}
         if (res.firmware) root.toArr(res.firmware).forEach(function (x, i) { w[x.id || ("fw" + i)] = true })
         root.selFw = w
+        var r = {}
+        if (res.flatpak_runtimes) root.toArr(res.flatpak_runtimes).forEach(function (x, i) {
+            r[x.id || (x.scope + ":" + x.ref)] = true
+        })
+        root.selRuntime = r
+        var t = {}
+        if (res.tools) root.toArr(res.tools).forEach(function (x, i) {
+            t[x.id || (x.source + ":" + x.name)] = true
+        })
+        root.selTools = t
     }
 
     function fmtBytes(bytes) {
@@ -96,6 +113,8 @@ ColumnLayout {
         var n = Object.keys(selDnf).filter(function (k) { return selDnf[k] }).length
         n += Object.keys(selFp).filter(function (k) { return selFp[k] }).length
         n += Object.keys(selFw).filter(function (k) { return selFw[k] }).length
+        n += Object.keys(selRuntime).filter(function (k) { return selRuntime[k] }).length
+        n += Object.keys(selTools).filter(function (k) { return selTools[k] }).length
         return n
     }
 
@@ -113,6 +132,16 @@ ColumnLayout {
         var w = {}
         root.fwItems.forEach(function (x, i) { w[x.id || ("fw" + i)] = on })
         root.selFw = w
+        var r = {}
+        root.runtimeItems.forEach(function (x, i) {
+            r[x.id || (x.scope + ":" + x.ref)] = on
+        })
+        root.selRuntime = r
+        var t = {}
+        root.toolItems.forEach(function (x, i) {
+            t[x.id || (x.source + ":" + x.name)] = on
+        })
+        root.selTools = t
     }
 
     function toggleDnf(name) {
@@ -123,6 +152,28 @@ ColumnLayout {
     }
     function toggleFw(key) {
         var o = Object.assign({}, selFw); o[key] = !o[key]; selFw = o
+    }
+    function runtimeKey(x, i) { return x.id || (x.scope + ":" + x.ref) }
+    function toolKey(x, i) { return x.id || (x.source + ":" + x.name) }
+    function toggleRuntime(key) {
+        var o = Object.assign({}, selRuntime); o[key] = !o[key]; selRuntime = o
+    }
+    function toggleTool(key) {
+        var o = Object.assign({}, selTools); o[key] = !o[key]; selTools = o
+    }
+    function setGroupRuntime(items, on) {
+        var o = Object.assign({}, selRuntime)
+        items.forEach(function (x, i) { o[root.runtimeKey(x, i)] = on })
+        selRuntime = o
+    }
+    function setGroupTools(items, on) {
+        var o = Object.assign({}, selTools)
+        items.forEach(function (x, i) { o[root.toolKey(x, i)] = on })
+        selTools = o
+    }
+    function sourceLabel(source) {
+        var map = { "npm": "npm", "cargo": "Cargo", "rustup": "rustup" }
+        return map[source] || source
     }
     function setGroupDnf(items, on) {
         var o = Object.assign({}, selDnf)
@@ -144,6 +195,16 @@ ColumnLayout {
                 .map(function (k) { return k.slice(7) }),
             firmware: Object.keys(selFw).filter(function (k) { return selFw[k] })
         }
+        // Neue Quellen: Laufzeiten und Benutzerwerkzeuge (jeweils nur die Auswahl)
+        var runtimeSel = root.runtimeItems.filter(function (x, i) { return !!selRuntime[root.runtimeKey(x, i)] })
+        sel.flatpak_runtime_user = runtimeSel.filter(function (x) { return (x.scope || "user") === "user" })
+            .map(function (x) { return x.ref }).filter(function (x) { return x && x.length > 0 })
+        sel.flatpak_runtime_system = runtimeSel.filter(function (x) { return x.scope === "system" })
+            .map(function (x) { return x.ref }).filter(function (x) { return x && x.length > 0 })
+        var toolSel = root.toolItems.filter(function (x, i) { return !!selTools[root.toolKey(x, i)] })
+        sel.npm = toolSel.filter(function (x) { return x.source === "npm" }).map(function (x) { return x.name })
+        sel.cargo = toolSel.filter(function (x) { return x.source === "cargo" }).map(function (x) { return x.name })
+        sel.rustup = toolSel.filter(function (x) { return x.source === "rustup" }).map(function (x) { return x.name })
         // Firmware: IDs verwenden, Platzhalter (fw0 …) auf "alle bekannten IDs" auflösen
         if (sel.firmware.length > 0 && sel.firmware.every(function (k) { return k.indexOf("fw") === 0 })) {
             sel.firmware = root.fwItems.map(function (x) { return x.id || "" }).filter(function (x) { return x.length > 0 })
@@ -185,9 +246,11 @@ ColumnLayout {
         }
         function onCheckProgress(msg) {
             root.statusText = msg
-            if (msg.indexOf("Apps und System") >= 0) root.checkProgressFrac = 0.3
-            else if (msg.indexOf("Apps") >= 0) root.checkProgressFrac = 0.55
-            else if (msg.indexOf("Firmware") >= 0) root.checkProgressFrac = 0.8
+            if (msg.indexOf("Apps und System") >= 0) root.checkProgressFrac = 0.25
+            else if (msg.indexOf("Flatpak") >= 0) root.checkProgressFrac = 0.45
+            else if (msg.indexOf("Firmware") >= 0) root.checkProgressFrac = 0.65
+            else if (msg.indexOf("Werkzeuge") >= 0) root.checkProgressFrac = 0.82
+            else if (msg.indexOf("AppImages") >= 0) root.checkProgressFrac = 0.92
         }
         function onCheckFailed(msg) {
             root.checking = false
@@ -296,7 +359,7 @@ ColumnLayout {
                                 : root.checking && statusText.length > 0 ? statusText
                                 : root.errorText.length > 0 ? root.errorText
                                 : result && result.ts ? root.fmtWhen(result.ts)
-                                : "Prüft deine Apps, das System und Geräte-Firmware."
+                                : "Prüft Apps, Laufzeiten, Systempakete, Firmware und Werkzeuge."
                             font.family: Theme.fontFamily
                             font.pixelSize: 13
                             color: Theme.textSecondary
@@ -308,17 +371,38 @@ ColumnLayout {
                             visible: result && result.total > 0 && !checking && !busy && errorText.length === 0
                             text: {
                                 var parts = []
-                                if (root.fpItems.length + root.appDnfItems.length > 0)
-                                    parts.push((root.fpItems.length + root.appDnfItems.length) + " Apps")
+                                if (root.appsCount > 0) parts.push(root.appsCount + " Apps")
+                                if (root.runtimeItems.length > 0) parts.push(root.runtimeItems.length + " Laufzeiten")
                                 if (root.systemDnfItems.length > 0)
                                     parts.push(root.systemDnfItems.length + " Systempakete"
                                         + (root.securityCount > 0 ? " (" + root.securityCount + "× Sicherheit)" : ""))
+                                if (root.toolItems.length > 0) parts.push(root.toolItems.length + " Werkzeuge")
                                 if (root.fwItems.length > 0) parts.push(root.fwItems.length + " Geräte-Firmware")
                                 return parts.join(" · ")
                             }
                             font.family: Theme.fontFamily
                             font.pixelSize: 12
                             color: Theme.textSecondary
+                        }
+
+                        Text {
+                            visible: !!(result && result.total > 0 && !checking && !busy && errorText.length === 0)
+                            text: "Häkchen setzen und auswählen, was aktualisiert wird – nichts passiert ohne deine Auswahl. Systempakete fragen nach deinem Passwort, Apps und Werkzeuge werden in deinem Benutzerordner aktualisiert."
+                            font.family: Theme.fontFamily
+                            font.pixelSize: 12
+                            color: Theme.textSecondary
+                            wrapMode: Text.WordWrap
+                            Layout.fillWidth: true
+                        }
+
+                        Text {
+                            visible: root.skippedSources.length > 0 && !checking && !busy
+                            text: "Nicht gefunden und deshalb übersprungen: " + root.skippedSources.join(", ") + "."
+                            font.family: Theme.fontFamily
+                            font.pixelSize: 11
+                            color: Theme.textSecondary
+                            wrapMode: Text.WordWrap
+                            Layout.fillWidth: true
                         }
 
                         // Neustart-Hinweis
@@ -577,6 +661,205 @@ ColumnLayout {
                 }
             }
 
+            // ------------------------------------------------------------ Flatpak-Laufzeiten
+            Card {
+                visible: root.runtimeItems.length > 0
+                Layout.fillWidth: true
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 10
+                    AppleCheckBox {
+                        checked: root.groupAllOn(root.runtimeItems, function (x, i) {
+                            return !!root.selRuntime[root.runtimeKey(x, i)]
+                        })
+                        onToggled: (on) => root.setGroupRuntime(root.runtimeItems, on)
+                    }
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 1
+                        Text {
+                            text: "Flatpak-Laufzeiten"
+                            font.family: Theme.fontFamily
+                            font.pixelSize: 16
+                            font.weight: Font.DemiBold
+                            color: Theme.textPrimary
+                        }
+                        Text {
+                            text: "Bausteine für Flatpak-Apps (z. B. Grafiktreiber und Designs). Sie werden oft automatisch mit Apps aktualisiert – hier kannst du sie einzeln auswählen."
+                            font.family: Theme.fontFamily
+                            font.pixelSize: 12
+                            color: Theme.textSecondary
+                            wrapMode: Text.WordWrap
+                            Layout.fillWidth: true
+                        }
+                    }
+                    Text {
+                        text: root.runtimeItems.length + (root.runtimeItems.length === 1 ? " Update" : " Updates")
+                        font.family: Theme.fontFamily
+                        font.pixelSize: 12
+                        color: Theme.textSecondary
+                    }
+                }
+
+                Repeater {
+                    model: root.runtimeItems
+                    delegate: RowLayout {
+                        required property var modelData
+                        required property int index
+                        Layout.fillWidth: true
+                        spacing: 10
+                        AppleCheckBox {
+                            checked: !!root.selRuntime[root.runtimeKey(modelData, index)]
+                            onToggled: root.toggleRuntime(root.runtimeKey(modelData, index))
+                        }
+                        AppIcon {
+                            iconName: modelData.app_id || modelData.ref || "application-x-addon"
+                            label: modelData.name || modelData.app_id || modelData.ref
+                            iconSize: 36
+                        }
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 1
+                            Text {
+                                text: modelData.name || modelData.app_id || modelData.ref
+                                font.family: Theme.fontFamily
+                                font.pixelSize: 14
+                                font.weight: Font.Medium
+                                color: Theme.textPrimary
+                                elide: Text.ElideRight
+                                Layout.fillWidth: true
+                            }
+                            Text {
+                                text: (modelData.current && modelData.current.length > 0
+                                    ? modelData.current + " → " + modelData.version
+                                    : (modelData.version || modelData.ref))
+                                    + (modelData.origin ? " · " + modelData.origin : "")
+                                font.family: Theme.fontFamily
+                                font.pixelSize: 12
+                                color: Theme.textSecondary
+                                elide: Text.ElideRight
+                                Layout.fillWidth: true
+                            }
+                        }
+                        Rectangle {
+                            implicitWidth: scopeTxt.implicitWidth + 14
+                            implicitHeight: 19
+                            radius: 9
+                            color: Theme.surfaceGrouped
+                            Text {
+                                id: scopeTxt
+                                anchors.centerIn: parent
+                                text: modelData.scope === "system" ? "Für alle Benutzer" : "Nur für dich"
+                                font.family: Theme.fontFamily
+                                font.pixelSize: 10
+                                color: Theme.textSecondary
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ------------------------------------------------------------ Werkzeuge & Entwicklung
+            Card {
+                visible: root.toolItems.length > 0
+                Layout.fillWidth: true
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 10
+                    AppleCheckBox {
+                        checked: root.groupAllOn(root.toolItems, function (x, i) {
+                            return !!root.selTools[root.toolKey(x, i)]
+                        })
+                        onToggled: (on) => root.setGroupTools(root.toolItems, on)
+                    }
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 1
+                        Text {
+                            text: "Werkzeuge & Entwicklung"
+                            font.family: Theme.fontFamily
+                            font.pixelSize: 16
+                            font.weight: Font.DemiBold
+                            color: Theme.textPrimary
+                        }
+                        Text {
+                            text: "Global installierte Werkzeuge für npm, Cargo und rustup. Sie werden ohne Administratorpasswort in deinem Benutzerordner aktualisiert."
+                            font.family: Theme.fontFamily
+                            font.pixelSize: 12
+                            color: Theme.textSecondary
+                            wrapMode: Text.WordWrap
+                            Layout.fillWidth: true
+                        }
+                    }
+                    Text {
+                        text: root.toolItems.length + (root.toolItems.length === 1 ? " Update" : " Updates")
+                        font.family: Theme.fontFamily
+                        font.pixelSize: 12
+                        color: Theme.textSecondary
+                    }
+                }
+
+                Repeater {
+                    model: root.toolItems
+                    delegate: RowLayout {
+                        required property var modelData
+                        required property int index
+                        Layout.fillWidth: true
+                        spacing: 10
+                        AppleCheckBox {
+                            checked: !!root.selTools[root.toolKey(modelData, index)]
+                            onToggled: root.toggleTool(root.toolKey(modelData, index))
+                        }
+                        AppIcon {
+                            iconName: modelData.icon || (modelData.source === "npm" ? "package-x-generic" : "text-x-rust")
+                            label: modelData.name
+                            iconSize: 36
+                        }
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 1
+                            Text {
+                                text: modelData.name
+                                font.family: Theme.fontFamily
+                                font.pixelSize: 14
+                                font.weight: Font.Medium
+                                color: Theme.textPrimary
+                                elide: Text.ElideRight
+                                Layout.fillWidth: true
+                            }
+                            Text {
+                                text: (modelData.current && modelData.current.length > 0
+                                    ? modelData.current + " → " + modelData.version
+                                    : modelData.version)
+                                    + " · kein Passwort nötig"
+                                font.family: Theme.fontFamily
+                                font.pixelSize: 12
+                                color: Theme.textSecondary
+                                elide: Text.ElideRight
+                                Layout.fillWidth: true
+                            }
+                        }
+                        Rectangle {
+                            implicitWidth: toolSrcTxt.implicitWidth + 14
+                            implicitHeight: 19
+                            radius: 9
+                            color: Qt.alpha(Theme.accent, 0.14)
+                            Text {
+                                id: toolSrcTxt
+                                anchors.centerIn: parent
+                                text: root.sourceLabel(modelData.source)
+                                font.family: Theme.fontFamily
+                                font.pixelSize: 10
+                                font.weight: Font.DemiBold
+                                color: Theme.accent
+                            }
+                        }
+                    }
+                }
+            }
+
             // ------------------------------------------------------------ System & Sicherheit
             Card {
                 visible: root.systemDnfItems.length > 0
@@ -725,6 +1008,94 @@ ColumnLayout {
                             color: Theme.textPrimary
                             elide: Text.ElideRight
                             Layout.fillWidth: true
+                        }
+                    }
+                }
+            }
+
+            // ------------------------------------------------------------ AppImages (manuell)
+            Card {
+                visible: root.appImageItems.length > 0
+                Layout.fillWidth: true
+
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 4
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 10
+                        AppIcon {
+                            iconName: "application-x-executable"
+                            label: "AppImage"
+                            iconSize: 34
+                        }
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 1
+                            Text {
+                                text: "AppImages – bitte selbst prüfen"
+                                font.family: Theme.fontFamily
+                                font.pixelSize: 16
+                                font.weight: Font.DemiBold
+                                color: Theme.textPrimary
+                            }
+                            Text {
+                                text: "Diese Programme wurden als AppImage gefunden. Sie haben keinen gemeinsamen Update-Dienst und sind deshalb nicht in der Update-Zahl enthalten. Öffne die App und suche dort nach „Nach Updates suchen“ oder lade die neue Version auf der Hersteller-Website."
+                                font.family: Theme.fontFamily
+                                font.pixelSize: 12
+                                color: Theme.textSecondary
+                                wrapMode: Text.WordWrap
+                                Layout.fillWidth: true
+                            }
+                        }
+                    }
+                    Repeater {
+                        model: root.appImageItems
+                        delegate: RowLayout {
+                            required property var modelData
+                            Layout.fillWidth: true
+                            spacing: 10
+                            AppIcon {
+                                iconName: modelData.icon || "application-x-executable"
+                                label: modelData.name || modelData.path
+                                iconSize: 32
+                            }
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 1
+                                Text {
+                                    text: modelData.name
+                                    font.family: Theme.fontFamily
+                                    font.pixelSize: 13
+                                    font.weight: Font.Medium
+                                    color: Theme.textPrimary
+                                    elide: Text.ElideRight
+                                    Layout.fillWidth: true
+                                }
+                                Text {
+                                    text: modelData.path || ""
+                                    font.family: Theme.fontFamily
+                                    font.pixelSize: 11
+                                    color: Theme.textSecondary
+                                    elide: Text.ElideMiddle
+                                    Layout.fillWidth: true
+                                }
+                            }
+                            Rectangle {
+                                implicitWidth: manualTxt.implicitWidth + 14
+                                implicitHeight: 19
+                                radius: 9
+                                color: Qt.alpha(Theme.warn, 0.15)
+                                Text {
+                                    id: manualTxt
+                                    anchors.centerIn: parent
+                                    text: "Manuell"
+                                    font.family: Theme.fontFamily
+                                    font.pixelSize: 10
+                                    font.weight: Font.DemiBold
+                                    color: Theme.warn
+                                }
+                            }
                         }
                     }
                 }

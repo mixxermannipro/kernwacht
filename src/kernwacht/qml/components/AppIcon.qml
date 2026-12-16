@@ -9,6 +9,9 @@ Item {
     property string iconName: ""
     property string label: ""
     property real iconSize: 40
+    // Hängt an der Backend-Revision, damit Icons nach Theme-/Index-Wechsel neu laden
+    readonly property int _iconRevision: backend && backend.iconRevision !== undefined
+        ? backend.iconRevision : 0
 
     implicitWidth: iconSize
     implicitHeight: iconSize
@@ -77,8 +80,9 @@ Item {
         fillMode: Image.PreserveAspectFit
         sourceSize: Qt.size(96, 96)
         asynchronous: true
-        // iconsReady-Bindung lässt das Bild erscheinen, sobald der Index da ist
-        source: backend && backend.iconsReady && root.iconName.length > 0
+        cache: false
+        // iconsReady/iconRevision halten das Bild aktuell, sobald der Index bereit ist
+        source: backend && backend.iconsReady && root._iconRevision >= 0 && root.iconName.length > 0
             ? backend.iconUrlThemed(root.iconName, Theme.dark) : ""
     }
 }

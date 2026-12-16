@@ -6,11 +6,15 @@ Kernwacht ist eine native Desktop-App für Fedora mit KDE Plasma 6. Sie bündelt
 die vier täglichen Systemaufgaben in einer klaren Oberfläche – ohne Electron,
 ohne WebView und ohne dauerhaft laufenden Hintergrunddienst.
 
-- **Updates** (Startseite) – prüft alle üblichen Update-Wege an einem Ort:
-  Systempakete (DNF5), Flatpak-Apps und -Laufzeiten, Geräte-Firmware,
-  global installierte npm- und Cargo-Werkzeuge sowie rustup-Toolchains.
-  Gefundene AppImages werden als manuell zu prüfende Programme mit Pfad
-  angezeigt. Alles ist frei auswählbar; mit Verlauf und Neustart-Hinweis.
+- **Updates** (Startseite) – prüft alle üblichen Update-Wege an einem Ort,
+  parallel und im Hintergrund: Systempakete (DNF5), Flatpak-Apps und
+  -Laufzeiten, Geräte-Firmware, global installierte npm- und Cargo-Werkzeuge
+  sowie rustup-Toolchains. Auch eigenständige Apps wie Google Antigravity
+  (automatische Aktualisierung ohne Passwort, wenn der Installationsordner
+  dir gehört) sowie weitere Electron-Apps mit eigenem Update-Kanal und
+  llama.cpp werden erkannt – Letztere mit klarer Anleitung zum manuellen
+  Update. Gefundene AppImages werden als manuell zu prüfende Programme mit
+  Pfad angezeigt. Alles ist frei auswählbar; mit Verlauf und Neustart-Hinweis.
 - **Apps** – Installierte Programme öffnen, aktualisieren oder entfernen und
   neue Apps aus Flathub und den Fedora-Quellen entdecken.
 - **Task-Manager** – Prozessor, Arbeitsspeicher und Speicherplatz als
@@ -116,14 +120,22 @@ GitHub Security Advisories des Projekts. Details stehen in
   sie lassen sich einzeln oder gesammelt aktualisieren.
 - **System & Sicherheit** – Fedora-Systempakete, Sicherheitshinweise werden
   hervorgehoben. Dafür fragt das System nach dem Administratorpasswort.
+- **Eigenständige Apps** – Google Antigravity wird gegen den offiziellen
+  Downloadserver geprüft und (wenn der Ordner dir gehört) direkt ohne
+  Passwort aktualisiert. Weitere Electron-Apps mit eigenem Update-Kanal
+  aktualisiert Kernwacht ebenfalls selbst aus dem offiziellen Archiv:
+  OpenWhispr über den gesicherten Helper (Bereitstellung + Austausch nach
+  `/opt/OpenWhispr`), andere beschreibbare Apps direkt. llama.cpp wird in
+  der neuen Fassung neu gebaut und installiert. Nur wenn ein Programm kein
+  nutzbares Update-Archiv anbietet, erklärt Kernwacht den manuellen Weg.
 - **Werkzeuge & Entwicklung** – global installierte npm-Pakete, mit Cargo
   installierte Werkzeuge und rustup-Toolchains. Sie werden ohne Passwort im
   Benutzerordner aktualisiert; Cargo-Versionen werden mit crates.io
   abgeglichen.
-- **AppImages** – haben keinen gemeinsamen Update-Dienst. Kernwacht zeigt sie
-  mit Pfad an und erklärt, dass du in der App nach Updates suchen oder die
-  neue Version beim Hersteller laden solltest. Es werden keine Updates
-  erfunden.
+- **AppImages** – mit `.zsync`-Datei aktualisiert Kernwacht sie selbst
+  (nur geänderte Teile werden geladen). Ohne `.zsync` gibt es keinen
+  Update-Kanal; dann erklärt Kernwacht den Weg über die App selbst. Es
+  werden keine Updates erfunden.
 - Fehlt ein optionales Werkzeug (z. B. npm oder rustup), wird es übersprungen
   und in der Oberfläche genannt. Ein Fehler in einer Quelle blockiert die
   anderen Quellen nicht.

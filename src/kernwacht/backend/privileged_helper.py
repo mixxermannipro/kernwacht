@@ -33,7 +33,7 @@ _HELPER_DIRS = [
 ]
 
 UPDATE_ACTIONS = {"dnf-upgrade", "flatpak-upgrade-system", "flatpak-update-one-system",
-                  "fwupd-update", "fwupd-update-one"}
+                  "fwupd-update", "fwupd-update-one", "openwhispr-install"}
 MANAGE_ACTIONS = {"dnf-install", "dnf-remove", "dnf-autoremove", "dnf-clean-packages",
                   "journal-vacuum", "service-restart", "reboot"}
 CONFIGURE_ACTIONS = {"configure-passwordless"}
@@ -115,6 +115,14 @@ def _configure_args(args):
     return (len(args) == 2 and args[0] in ("enable", "disable") and valid_username(args[1]))
 
 
+_OPENWHISPR_VERSION_RE = re.compile(r"^\d+\.\d+\.\d+$")
+
+
+def _openwhispr_version(args):
+    """Nur eine schlichte Versionsnummer; Ziel und Staging-Pfad sind fest verdrahtet."""
+    return len(args) == 1 and len(args[0]) <= 32 and bool(_OPENWHISPR_VERSION_RE.match(args[0]))
+
+
 WHITELIST: dict[str, tuple] = {
     "dnf-upgrade": (_pkgs_optional, 0, 200),
     "dnf-install": (_pkgs, 1, 20),
@@ -125,6 +133,7 @@ WHITELIST: dict[str, tuple] = {
     "flatpak-update-one-system": (_flatpak_refs, 1, 1),
     "fwupd-update": (_no_args, 0, 0),
     "fwupd-update-one": (_fwupd_id, 1, 1),
+    "openwhispr-install": (_openwhispr_version, 1, 1),
     "journal-vacuum": (_no_args, 0, 0),
     "service-restart": (_unit_name, 1, 1),
     "reboot": (_no_args, 0, 0),

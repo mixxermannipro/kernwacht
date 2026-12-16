@@ -5,8 +5,11 @@ Quellen:
   2. Flatpaks: Benutzer- und System-Apps sowie Laufzeiten (Runtimes)
   3. Geräte-Firmware (fwupd/LVFS)
   4. Benutzerwerkzeuge: npm global, Cargo-Installationen, rustup-Toolchains
-  5. AppImages werden gefunden und als manuell zu prüfende Programme erklärt
-Lesende Prüfungen laufen ohne Root; Systemänderungen über pkexec-Helper.
+  5. Eigenständige Apps: Google Antigravity, Electron-Apps mit eigener
+     Update-Konfiguration und llama.cpp-Werkzeuge
+  6. AppImages werden gefunden und als manuell zu prüfende Programme erklärt
+Lesende Prüfungen laufen ohne Root und parallel im Hintergrund;
+Systemänderungen über pkexec-Helper.
 Alle Kommandos laufen mit LC_ALL=C.UTF-8 (siehe util.run), damit deutsche
 System-Locales niemals Parser brechen.
 """
@@ -20,9 +23,20 @@ import shlex
 import time
 import urllib.error
 import urllib.request
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
+from .standalone import (ANTIGRAVITY_DIR, desktop_info_for_dir,
+                         discover_app_update_configs, fetch_antigravity_release,
+                         fetch_github_latest, fetch_generic_latest, http_get,
+                         find_antigravity_install, is_newer_version,
+                         read_antigravity_installed, select_electron_tar_asset,
+                         valid_antigravity_build, valid_antigravity_target,
+                         valid_antigravity_url, valid_electron_binary_name,
+                         valid_electron_target, valid_generic_tar_url,
+                         valid_github_release_url, valid_llama_sha,
+                         llama_lib_dir, valid_version_string,
+                         valid_zsync_path, version_key)
 from .util import (LAST_CHECK_FILE, Property, QObject, Signal, Slot,
                    append_update_log, run, save_json, tool_binary,
                    translate_error, valid_cargo_crate, valid_flatpak_ref,
@@ -357,6 +371,10 @@ _APPIMAGE_HINT = ("AppImage-Programme aktualisieren sich meist selbst: "
                   "Öffne die App und suche dort nach „Nach Updates suchen“ "
                   "oder lade die neue Version auf der Hersteller-Website.")
 
+# Kurzer Zwischenspeicher für crates.io-Abfragen (nur erfolgreiche Antworten)
+_CRATE_CACHE: dict[str, tuple[float, str]] = {}
+_CRATE_CACHE_TTL = 900.0
+
 
 def desktop_appimage_info(dirs: list[Path] | None = None) -> dict[str, dict]:
     """AppImage-Pfad → Name/Icon/Desktop-Datei aus installierten .desktop-Startern."""
@@ -539,36 +557,92 @@ class UpdaterService(QObject):
     def _check_all(self, force: bool) -> dict:
         errors: list[str] = []
         skipped: list[str] = []
-        self.checkProgress.emit("Prüfe Apps und System …")
-        dnf_items, dnf_failed = self._check_dnf(refresh=force)
+        sources = {
+            "dnf": lambda: self._check_dnf(refresh=force),
+            "flatpak": self._check_flatpak,
+            "flatpak_runtimes": self._check_flatpak_runtimes,
+            "firmware": lambda: self._check_firmware(refresh=force),
+            "tools": self._check_tools,
+            "standalone": self._check_standalone,
+            "appimages": self._check_appimages,
+        }
+        labels = {
+            "dnf": "Prüfe Systempakete",
+            "flatpak": "Prüfe Flatpak-Apps",
+            "flatpak_runtimes": "Prüfe Flatpak-Laufzeiten",
+            "firmware": "Prüfe Geräte-Firmware",
+            "tools": "Prüfe Werkzeuge (npm, Cargo, rustup)",
+            "standalone": "Prüfe eigenständige Apps",
+            "appimages": "Suche AppImages",
+        }
+        results: dict = {}
+        failures: dict[str, Exception] = {}
+        total_sources = len(sources)
+        done_count = 0
+        self.checkProgress.emit(
+            f"Prüfe alle Quellen parallel … (0/{total_sources} Quellen)")
+        with ThreadPoolExecutor(max_workers=total_sources) as pool:
+            futures = {pool.submit(fn): key for key, fn in sources.items()}
+            for fut in as_completed(futures):
+                key = futures[fut]
+                done_count += 1
+                self.checkProgress.emit(
+                    f"{labels[key]} … ({done_count}/{total_sources} Quellen)")
+                try:
+                    results[key] = fut.result()
+                except Exception as exc:  # noqa: BLE001
+                    failures[key] = exc
+
+        dnf_items, dnf_failed = (results.get("dnf") or ([], True)) \
+            if "dnf" not in failures else ([], True)
+        flatpak_items, fp_failed = (results.get("flatpak") or ([], True)) \
+            if "flatpak" not in failures else ([], True)
+        runtime_items, rt_failed = (results.get("flatpak_runtimes") or ([], True)) \
+            if "flatpak_runtimes" not in failures else ([], True)
+        fw_items = results.get("firmware") or []
+        tool_items, tool_skipped, tool_errors = \
+            results.get("tools") or ([], [], [])
+        standalone_items, standalone_errors = \
+            results.get("standalone") or ([], [])
+
         if dnf_failed:
             errors.append("Die Fedora-Systempakete konnten nicht geprüft werden. "
                           "Bitte prüfe deine Internetverbindung und versuche es erneut.")
-        self.checkProgress.emit("Prüfe Flatpak-Apps und Laufzeiten …")
-        flatpak_items, fp_failed = self._check_flatpak()
         if fp_failed:
             errors.append("Die Flatpak-Apps konnten nicht geprüft werden.")
-        runtime_items, rt_failed = self._check_flatpak_runtimes()
         if rt_failed:
             errors.append("Die Flatpak-Laufzeiten konnten nicht geprüft werden.")
-        self.checkProgress.emit("Prüfe Geräte-Firmware …")
-        fw_items = self._check_firmware()
-        self.checkProgress.emit("Prüfe Werkzeuge (npm, Cargo, rustup) …")
-        tool_items, tool_skipped, tool_errors = self._check_tools()
+        if "tools" in failures:
+            errors.append("Die Werkzeuge (npm, Cargo, rustup) konnten nicht geprüft werden.")
+        if "standalone" in failures:
+            errors.append("Die eigenständigen Apps konnten nicht geprüft werden.")
         skipped.extend(tool_skipped)
         errors.extend(tool_errors)
-        self.checkProgress.emit("Suche AppImages …")
-        appimages = self._check_appimages()
+        errors.extend(standalone_errors)
+        appimages = results.get("appimages") or []
 
-        if dnf_failed and fp_failed and rt_failed and not tool_items:
+        auto_standalone = [it for it in standalone_items if not it.get("manual")]
+        auto_appimages = [it for it in (results.get("appimages") or [])
+                          if not it.get("manual")]
+        if dnf_failed and fp_failed and rt_failed and not tool_items \
+                and not auto_standalone and not auto_appimages:
             raise RuntimeError("Prüfung fehlgeschlagen – keine Quelle konnte gelesen werden.")
 
-        self._enrich_dnf_items(dnf_items)
-        self._enrich_flatpak_items(flatpak_items)
-        self._enrich_flatpak_runtime_items(runtime_items)
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            enrich_futures = [
+                pool.submit(self._enrich_dnf_items, dnf_items),
+                pool.submit(self._enrich_flatpak_items, flatpak_items),
+                pool.submit(self._enrich_flatpak_runtime_items, runtime_items),
+            ]
+            for fut in enrich_futures:
+                try:
+                    fut.result()
+                except Exception:  # noqa: BLE001
+                    pass  # optionale Zusatzdaten – Einträge bleiben gültig
 
         total = (len(dnf_items) + len(flatpak_items) + len(runtime_items)
-                 + len(tool_items) + len(fw_items))
+                 + len(tool_items) + len(fw_items) + len(auto_standalone)
+                 + len(auto_appimages))
         result = {
             "ts": int(time.time()),
             "total": total,
@@ -576,6 +650,7 @@ class UpdaterService(QObject):
             "flatpak": flatpak_items,
             "flatpak_runtimes": runtime_items,
             "tools": tool_items,
+            "standalone": standalone_items,
             "firmware": fw_items,
             "appimages": appimages,
             "skipped": skipped,
@@ -621,8 +696,9 @@ class UpdaterService(QObject):
         """Ergänzt die aktuell installierte Flatpak-Version für den Versionssprung."""
         if not items:
             return
-        current: dict[str, str] = {}
-        for flag in ("--user", "--system"):
+
+        def _one(flag: str) -> dict[str, str]:
+            current: dict[str, str] = {}
             try:
                 r = run(["flatpak", "list", "--app", flag,
                          "--columns=application,version"], timeout=60)
@@ -632,17 +708,25 @@ class UpdaterService(QObject):
                         if len(f) >= 2 and f[0].strip():
                             current[f[0].strip()] = f[1].strip()
             except Exception:  # noqa: BLE001
-                continue
+                pass
+            return current
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            merged: dict[str, str] = {}
+            for part in pool.map(_one, ("--user", "--system")):
+                merged.update(part)
         for it in items:
-            if it.get("app_id") in current:
-                it["current"] = current[it["app_id"]]
+            if it.get("app_id") in merged:
+                it["current"] = merged[it["app_id"]]
 
     def _enrich_flatpak_runtime_items(self, items: list[dict]) -> None:
         """Ergänzt die aktuell installierte Version einer Flatpak-Laufzeit."""
         if not items:
             return
-        current: dict[tuple[str, str], str] = {}
-        for scope, flag in (("user", "--user"), ("system", "--system")):
+
+        def _one(scope_flag: tuple[str, str]) -> dict[tuple[str, str], str]:
+            scope, flag = scope_flag
+            current: dict[tuple[str, str], str] = {}
             try:
                 r = run(["flatpak", "list", "--runtime", flag,
                          "--columns=ref,version"], timeout=60)
@@ -652,9 +736,15 @@ class UpdaterService(QObject):
                         if len(f) >= 2 and f[0].strip():
                             current[(scope, f[0].strip())] = f[1].strip()
             except Exception:  # noqa: BLE001
-                continue
+                pass
+            return current
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            merged: dict[tuple[str, str], str] = {}
+            for part in pool.map(_one, (("user", "--user"), ("system", "--system"))):
+                merged.update(part)
         for it in items:
-            cur = current.get((it.get("scope", ""), it.get("ref", "")))
+            cur = merged.get((it.get("scope", ""), it.get("ref", "")))
             if cur:
                 it["current"] = cur
 
@@ -679,173 +769,240 @@ class UpdaterService(QObject):
             if rt.returncode not in (0, 100):
                 return [], True
             items = parse_dnf5_check_upgrade(rt.stdout)
-        # Sicherheits-Updates + Größen: nur verfügbare Upgrades prüfen (gecachte Metadaten)
-        try:
-            rq = run(
-                ["dnf5", "repoquery", "-C", "--upgrades", "--security",
-                 "--qf", "%{name}.%{arch}\n"], timeout=120)
-            if rq.returncode == 0:
-                sec = {l.strip() for l in rq.stdout.splitlines()
-                       if l.strip() and valid_pkg_name(l.strip())}
-                sec_base = {s.rsplit(".", 1)[0] for s in sec}
-                for it in items:
-                    base = it["name"].rsplit(".", 1)[0]
-                    if it["name"] in sec or base in sec_base:
-                        it["security"] = True
-        except Exception:  # noqa: BLE001
-            pass  # Bewusster Fallback: optionale Zusatzdaten (Sicherheit/Größe/Version) – Einträge bleiben ohne sie gültig
-        try:
-            rq2 = run(
-                ["dnf5", "repoquery", "-C", "--upgrades",
-                 "--qf", "%{name}.%{arch}\t%{size}\n"], timeout=120)
-            if rq2.returncode == 0:
+        # Sicherheits-Updates + Größen: beide Abfragen parallel (gecachte Metadaten)
+        def _security_names() -> set[str]:
+            try:
+                rq = run(
+                    ["dnf5", "repoquery", "-C", "--upgrades", "--security",
+                     "--qf", "%{name}.%{arch}\n"], timeout=120)
+            except Exception:  # noqa: BLE001
+                return set()
+            if rq.returncode != 0:
+                return set()
+            return {l.strip() for l in rq.stdout.splitlines()
+                    if l.strip() and valid_pkg_name(l.strip())}
+
+        def _sizes_map() -> dict[str, int]:
+            sizes: dict[str, int] = {}
+            try:
+                rq2 = run(
+                    ["dnf5", "repoquery", "-C", "--upgrades",
+                     "--qf", "%{name}.%{arch}\t%{size}\n"], timeout=120)
+            except Exception:  # noqa: BLE001
+                return sizes
+            if rq2.returncode != 0:
+                return sizes
+            for line in rq2.stdout.splitlines():
+                f = line.split("\t")
+                if len(f) == 2 and f[0].strip():
+                    try:
+                        sizes[f[0].strip()] = int(f[1])
+                    except ValueError:
+                        pass
+            return sizes
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            sec_fut = pool.submit(_security_names)
+            size_fut = pool.submit(_sizes_map)
+            try:
+                sec = sec_fut.result()
+            except Exception:  # noqa: BLE001
+                sec = set()
+            try:
+                sizes = size_fut.result()
+            except Exception:  # noqa: BLE001
                 sizes = {}
-                for line in rq2.stdout.splitlines():
-                    f = line.split("\t")
-                    if len(f) == 2 and f[0].strip():
-                        try:
-                            sizes[f[0].strip()] = int(f[1])
-                        except ValueError:
-                            pass  # Bewusster Fallback: optionale Zusatzdaten (Sicherheit/Größe/Version) – Einträge bleiben ohne sie gültig
-                for it in items:
-                    if it["name"] in sizes:
-                        it["size"] = sizes[it["name"]]
-                    else:
-                        base = it["name"].rsplit(".", 1)[0]
-                        for key, val in sizes.items():
-                            if key.rsplit(".", 1)[0] == base:
-                                it["size"] = val
-                                break
-        except Exception:  # noqa: BLE001
-            pass  # Bewusster Fallback: optionale Zusatzdaten (Sicherheit/Größe/Version) – Einträge bleiben ohne sie gültig
+        if sec:
+            sec_base = {s.rsplit(".", 1)[0] for s in sec}
+            for it in items:
+                base = it["name"].rsplit(".", 1)[0]
+                if it["name"] in sec or base in sec_base:
+                    it["security"] = True
+        if sizes:
+            for it in items:
+                if it["name"] in sizes:
+                    it["size"] = sizes[it["name"]]
+                else:
+                    base = it["name"].rsplit(".", 1)[0]
+                    for key, val in sizes.items():
+                        if key.rsplit(".", 1)[0] == base:
+                            it["size"] = val
+                            break
         return items, False
 
     def _check_flatpak(self) -> tuple[list[dict], bool]:
         if not which("flatpak"):
             return [], True
-        items = []
-        failed = 0
-        for scope, flag in (("user", "--user"), ("system", "--system")):
+
+        def _one(scope_flag: tuple[str, str]):
+            scope, flag = scope_flag
             try:
                 r = run(["flatpak", "remote-ls", "--updates", "--app", flag,
                          "--columns=application,name,version,origin"], timeout=180)
                 if r.returncode != 0:
-                    failed += 1
-                    continue
+                    return []
+                out = []
                 for it in parse_flatpak_list(r.stdout):
                     it["scope"] = scope
                     it["kind"] = "app"
                     it["id"] = f"flatpak:{scope}:{it['app_id']}"
-                    items.append(it)
+                    out.append(it)
+                return out
             except Exception:  # noqa: BLE001
+                return None
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            parts = list(pool.map(_one, (("user", "--user"), ("system", "--system"))))
+        items: list[dict] = []
+        failed = 0
+        for part in parts:
+            if part is None:
                 failed += 1
-                continue
+            else:
+                items.extend(part)
         return items, failed == 2
 
     def _check_flatpak_runtimes(self) -> tuple[list[dict], bool]:
         """Prüft Flatpak-Laufzeiten (Runtimes) getrennt je Benutzer/System."""
         if not which("flatpak"):
             return [], True
-        items = []
-        failed = 0
-        for scope, flag in (("user", "--user"), ("system", "--system")):
+
+        def _one(scope_flag: tuple[str, str]):
+            scope, flag = scope_flag
             try:
                 r = run(["flatpak", "remote-ls", "--updates", "--runtime", flag,
                          "--columns=ref,application,name,version,origin"], timeout=180)
                 if r.returncode != 0:
-                    failed += 1
-                    continue
+                    return []
+                out = []
                 for it in parse_flatpak_runtime_list(r.stdout):
                     it["scope"] = scope
                     it["kind"] = "runtime"
                     it["id"] = f"flatpak-runtime:{scope}:{it['ref']}"
-                    items.append(it)
+                    out.append(it)
+                return out
             except Exception:  # noqa: BLE001
+                return None
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            parts = list(pool.map(_one, (("user", "--user"), ("system", "--system"))))
+        items: list[dict] = []
+        failed = 0
+        for part in parts:
+            if part is None:
                 failed += 1
-                continue
+            else:
+                items.extend(part)
         return items, failed == 2
 
     def _check_tools(self) -> tuple[list[dict], list[str], list[str]]:
-        """Prüft npm, Cargo und rustup im Benutzerordner (ohne Root)."""
+        """Prüft npm, Cargo und rustup parallel im Benutzerordner (ohne Root)."""
+
+        def _npm():
+            items_n: list[dict] = []
+            skipped_n: list[str] = []
+            errors_n: list[str] = []
+            npm_bin = tool_binary("npm")
+            if not npm_bin:
+                skipped_n.append("npm (Node.js-Werkzeuge)")
+            else:
+                try:
+                    r = run([npm_bin, "outdated", "-g", "--json"], timeout=90)
+                    if r.returncode in (0, 1):
+                        items_n.extend(parse_npm_outdated(r.stdout))
+                    else:
+                        errors_n.append("Die globalen npm-Werkzeuge konnten nicht geprüft werden.")
+                except Exception:  # noqa: BLE001
+                    errors_n.append("Die globalen npm-Werkzeuge konnten nicht geprüft werden.")
+            return items_n, skipped_n, errors_n
+
+        def _cargo():
+            items_c: list[dict] = []
+            skipped_c: list[str] = []
+            errors_c: list[str] = []
+            cargo_bin = tool_binary("cargo")
+            if not cargo_bin:
+                skipped_c.append("Cargo")
+            else:
+                try:
+                    r = run([cargo_bin, "install", "--list"], timeout=60)
+                    if r.returncode != 0:
+                        errors_c.append("Die mit Cargo installierten Werkzeuge konnten nicht gelesen werden.")
+                    else:
+                        installed = parse_cargo_install_list(r.stdout)
+                        failed_lookups = 0
+                        candidates = installed[:25]
+                        if len(candidates) > 1:
+                            with ThreadPoolExecutor(max_workers=min(6, len(candidates))) as pool:
+                                versions = list(pool.map(
+                                    lambda it: self._crate_latest_version(it["name"]), candidates))
+                        else:
+                            versions = [self._crate_latest_version(it["name"]) for it in candidates]
+                        for it, latest in zip(candidates, versions):
+                            if not latest:
+                                failed_lookups += 1
+                                continue
+                            if latest == it.get("current"):
+                                continue
+                            entry = dict(it)
+                            entry["version"] = latest
+                            items_c.append(entry)
+                        if failed_lookups and not items_c:
+                            errors_c.append("Die Cargo-Versionen konnten nicht mit crates.io abgeglichen werden.")
+                except Exception:  # noqa: BLE001
+                    errors_c.append("Die mit Cargo installierten Werkzeuge konnten nicht geprüft werden.")
+            return items_c, skipped_c, errors_c
+
+        def _rustup():
+            items_r: list[dict] = []
+            skipped_r: list[str] = []
+            errors_r: list[str] = []
+            rustup_bin = tool_binary("rustup")
+            if not rustup_bin:
+                skipped_r.append("rustup")
+            else:
+                try:
+                    r = run([rustup_bin, "check"], timeout=90)
+                    if r.returncode in (0, 100):
+                        items_r.extend(parse_rustup_check(r.stdout))
+                    else:
+                        errors_r.append("Die Rust-Toolchains konnten nicht geprüft werden.")
+                except Exception:  # noqa: BLE001
+                    errors_r.append("Die Rust-Toolchains konnten nicht geprüft werden.")
+            return items_r, skipped_r, errors_r
+
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            parts = list(pool.map(lambda fn: fn(), (_npm, _cargo, _rustup)))
         items: list[dict] = []
         skipped: list[str] = []
         errors: list[str] = []
-
-        npm_bin = tool_binary("npm")
-        if not npm_bin:
-            skipped.append("npm (Node.js-Werkzeuge)")
-        else:
-            try:
-                r = run([npm_bin, "outdated", "-g", "--json"], timeout=90)
-                if r.returncode in (0, 1):
-                    items.extend(parse_npm_outdated(r.stdout))
-                else:
-                    errors.append("Die globalen npm-Werkzeuge konnten nicht geprüft werden.")
-            except Exception:  # noqa: BLE001
-                errors.append("Die globalen npm-Werkzeuge konnten nicht geprüft werden.")
-
-        cargo_bin = tool_binary("cargo")
-        if not cargo_bin:
-            skipped.append("Cargo")
-        else:
-            try:
-                r = run([cargo_bin, "install", "--list"], timeout=60)
-                if r.returncode != 0:
-                    errors.append("Die mit Cargo installierten Werkzeuge konnten nicht gelesen werden.")
-                else:
-                    installed = parse_cargo_install_list(r.stdout)
-                    failed_lookups = 0
-                    candidates = installed[:25]
-                    if len(candidates) > 1:
-                        with ThreadPoolExecutor(max_workers=min(6, len(candidates))) as pool:
-                            versions = list(pool.map(
-                                lambda it: self._crate_latest_version(it["name"]), candidates))
-                    else:
-                        versions = [self._crate_latest_version(it["name"]) for it in candidates]
-                    for it, latest in zip(candidates, versions):
-                        if not latest:
-                            failed_lookups += 1
-                            continue
-                        if latest == it.get("current"):
-                            continue
-                        entry = dict(it)
-                        entry["version"] = latest
-                        items.append(entry)
-                    if failed_lookups and not items:
-                        errors.append("Die Cargo-Versionen konnten nicht mit crates.io abgeglichen werden.")
-            except Exception:  # noqa: BLE001
-                errors.append("Die mit Cargo installierten Werkzeuge konnten nicht geprüft werden.")
-
-        rustup_bin = tool_binary("rustup")
-        if not rustup_bin:
-            skipped.append("rustup")
-        else:
-            try:
-                r = run([rustup_bin, "check"], timeout=90)
-                if r.returncode in (0, 100):
-                    items.extend(parse_rustup_check(r.stdout))
-                else:
-                    errors.append("Die Rust-Toolchains konnten nicht geprüft werden.")
-            except Exception:  # noqa: BLE001
-                errors.append("Die Rust-Toolchains konnten nicht geprüft werden.")
-
+        for part_items, part_skipped, part_errors in parts:
+            items.extend(part_items)
+            skipped.extend(part_skipped)
+            errors.extend(part_errors)
         items.sort(key=lambda it: (it.get("source", ""), it.get("name", "").lower()))
         return items, skipped, errors
 
     def _crate_latest_version(self, name: str) -> str:
         if not valid_cargo_crate(name):
             return ""
+        cached = _CRATE_CACHE.get(name)
+        if cached and time.time() - cached[0] < _CRATE_CACHE_TTL:
+            return cached[1]
         try:
             req = urllib.request.Request(
                 f"https://crates.io/api/v1/crates/{name}",
-                headers={"User-Agent": "Kernwacht/2.1 (update check)"},
+                headers={"User-Agent": "Kernwacht/2.2 (update check)"},
             )
             with urllib.request.urlopen(req, timeout=15) as resp:
                 data = json.load(resp)
             crate = data.get("crate", {}) if isinstance(data, dict) else {}
-            return str(crate.get("max_stable_version") or crate.get("max_version") or "").strip()
+            version = str(crate.get("max_stable_version") or crate.get("max_version") or "").strip()
         except (urllib.error.URLError, ValueError, OSError, TimeoutError):
             return ""
+        if version:
+            _CRATE_CACHE[name] = (time.time(), version)
+        return version
 
     def _check_appimages(self) -> list[dict]:
         """Findet AppImages in üblichen Ordnern und zusätzlich aus Desktop-Startern."""
@@ -879,14 +1036,24 @@ class UpdaterService(QObject):
                 "manual": True,
                 "hint": _APPIMAGE_HINT,
             })
+        zsync_tool = which("zsync") or which("zsyncupdate")
+        for it in items:
+            zp = it["path"] + ".zsync"
+            if it.get("has_zsync") and zsync_tool and Path(zp).is_file():
+                it["manual"] = False
+                it["auto_install"] = True
+                it["zsync_path"] = zp
+            else:
+                it["manual"] = True
         items.sort(key=lambda it: it["name"].lower())
         return items
 
-    def _check_firmware(self) -> list[dict]:
+    def _check_firmware(self, refresh: bool = False) -> list[dict]:
         if not which("fwupdmgr"):
             return []
         try:
-            run(["fwupdmgr", "refresh"], timeout=120)  # darf ohne Root scheitern – egal
+            if refresh:
+                run(["fwupdmgr", "refresh"], timeout=120)  # darf ohne Root scheitern – egal
             rj = run(["fwupdmgr", "get-updates", "--json"], timeout=180)
             if rj.stdout.strip().startswith("{"):
                 return parse_fwupd_json(rj.stdout)
@@ -916,6 +1083,222 @@ class UpdaterService(QObject):
             [{"name": "Geräte-Firmware", "current": "", "release": "verfügbar", "id": ""}]
             if r.returncode == 0 and r.stdout.strip() else [])
 
+    # ------------------------------------------------ Eigenständige Apps --
+    def _check_standalone(self) -> tuple[list[dict], list[str]]:
+        """Erkennt eigenständig installierte Apps mit eigenem Update-Kanal.
+
+        Google Antigravity wird über die offizielle Downloadseite gegen den
+        installierten Build geprüft (automatisch installierbar, wenn der
+        Installationsordner dem Benutzer gehört). Weitere Electron-Apps mit
+        resources/app-update.yml werden über GitHub oder ihren generischen
+        Feed abgeglichen und als manuelle Updates erklärt. llama.cpp wird
+        über die GitHub-Commit-Historie erkannt (manueller Neubau).
+        """
+        items: list[dict] = []
+        errors: list[str] = []
+
+        # --- Google Antigravity (automatisch, wenn Ordner beschreibbar) ---
+        try:
+            app_dir = find_antigravity_install()
+        except Exception:  # noqa: BLE001
+            app_dir = None
+        if app_dir is not None:
+            try:
+                current_display, current_build = read_antigravity_installed(app_dir)
+                release = fetch_antigravity_release()
+                if current_build and release.get("build") != current_build:
+                    writable = os.access(str(app_dir), os.W_OK)
+                    hint = ("" if writable else
+                            "Der Installationsordner gehört nicht dir. Bitte lade die neue "
+                            "Version von der offiziellen Antigravity-Website herunter.")
+                    items.append({
+                        "id": "standalone:antigravity",
+                        "name": "Google Antigravity",
+                        "source": "antigravity",
+                        "app": "antigravity",
+                        "kind": "standalone",
+                        "current": current_display or current_build,
+                        "version": release.get("version") or release.get("build", ""),
+                        "build": release.get("build", ""),
+                        "url": release.get("url", ""),
+                        "dir": str(app_dir),
+                        "target": str(app_dir),
+                        "icon": "antigravity",
+                        "manual": not writable,
+                        "auto_install": writable,
+                        "hint": hint,
+                    })
+            except Exception:  # noqa: BLE001
+                errors.append("Google Antigravity konnte online nicht geprüft werden. "
+                              "Bitte prüfe deine Internetverbindung.")
+
+        # --- Weitere Electron-Apps (GitHub / generischer Feed, manuell) ---
+        try:
+            configs = discover_app_update_configs()
+        except Exception:  # noqa: BLE001
+            configs = []
+
+        def _one_config(cfg: dict) -> dict | None:
+            try:
+                app_dir_str = str(cfg.get("app_dir") or "")
+                if os.path.normpath(app_dir_str) == ANTIGRAVITY_DIR:
+                    return None  # Antigravity wird oben gesondert geprüft
+                current = str(cfg.get("version") or "").strip()
+                if not current:
+                    return None
+                provider = str(cfg.get("provider") or "").strip().lower()
+                name = str(cfg.get("name") or cfg.get("package_name") or "Eigenständige App")
+                icon = str(cfg.get("desktop_icon") or cfg.get("package_name") or "").strip()
+                binary = str(cfg.get("exec_program") or cfg.get("package_name") or "").strip()
+                writable = os.access(app_dir_str, os.W_OK) if app_dir_str else False
+                is_openwhispr = (str(cfg.get("package_name") or "").lower() == "open-whispr"
+                                 or os.path.basename(app_dir_str).lower() == "openwhispr")
+                base_item = {
+                    "id": "standalone:" + (cfg.get("package_name") or name),
+                    "name": name,
+                    "app": str(cfg.get("package_name") or name),
+                    "kind": "standalone",
+                    "current": current,
+                    "dir": app_dir_str,
+                    "target": app_dir_str,
+                    "icon": icon,
+                    "desktop": str(cfg.get("desktop") or ""),
+                    "binary": binary,
+                }
+                if provider == "github":
+                    owner = str(cfg.get("owner") or "")
+                    repo = str(cfg.get("repo") or "")
+                    latest = fetch_github_latest(owner, repo)
+                    latest_version = str(latest.get("version") or "")
+                    latest_url = str(latest.get("url") or "")
+                    if not latest_version or not is_newer_version(latest_version, current):
+                        return None
+                    asset = select_electron_tar_asset(latest.get("assets") or [])
+                    if (asset and binary and valid_electron_binary_name(binary)
+                            and (writable or is_openwhispr)):
+                        return {**base_item,
+                                "source": "github",
+                                "version": latest_version,
+                                "url": latest_url,
+                                "asset_url": str(asset.get("url") or ""),
+                                "asset_name": str(asset.get("name") or ""),
+                                "repo": f"{owner}/{repo}",
+                                "appkey": "openwhispr" if is_openwhispr else "generic",
+                                "needs_root": not writable,
+                                "manual": False,
+                                "auto_install": True,
+                                "hint": ""}
+                    return {**base_item,
+                            "source": "github",
+                            "version": latest_version,
+                            "url": latest_url,
+                            "manual": True,
+                            "auto_install": False,
+                            "hint": (f"Neue Version {latest_version} gefunden. Diese App "
+                                     f"aktualisiert sich über ihren eigenen Kanal: Öffne sie "
+                                     f"und suche nach „Nach Updates suchen“"
+                                     + (f" oder lade sie herunter: {latest_url}" if latest_url else "")
+                                     + ".")}
+                if provider == "generic" and str(cfg.get("url") or "").strip():
+                    feed_url = str(cfg.get("url") or "")
+                    latest = fetch_generic_latest(feed_url)
+                    latest_version = str(latest.get("version") or "")
+                    if not latest_version or not is_newer_version(latest_version, current):
+                        return None
+                    file_path = str(latest.get("path") or "")
+                    asset_url = ""
+                    if file_path.endswith(".tar.gz"):
+                        asset_url = feed_url.rstrip("/") + "/" + file_path.lstrip("/")
+                    if (asset_url and binary and valid_electron_binary_name(binary)
+                            and valid_generic_tar_url(asset_url) and writable):
+                        return {**base_item,
+                                "source": "generic",
+                                "version": latest_version,
+                                "url": feed_url,
+                                "asset_url": asset_url,
+                                "asset_name": file_path,
+                                "repo": "",
+                                "appkey": "generic",
+                                "needs_root": False,
+                                "manual": False,
+                                "auto_install": True,
+                                "hint": ""}
+                    return {**base_item,
+                            "source": "generic",
+                            "version": latest_version,
+                            "url": feed_url,
+                            "manual": True,
+                            "auto_install": False,
+                            "hint": (f"Neue Version {latest_version} gefunden. Diese App "
+                                     f"aktualisiert sich über ihren eigenen Kanal: Öffne sie "
+                                     f"und suche nach „Nach Updates suchen“"
+                                     + (f" oder lade sie herunter: {feed_url}" if feed_url else "")
+                                     + ".")}
+                return None
+            except Exception:  # noqa: BLE001
+                return None
+
+        if configs:
+            with ThreadPoolExecutor(max_workers=min(6, len(configs))) as pool:
+                for found in pool.map(_one_config, configs):
+                    if found:
+                        items.append(found)
+
+        # --- llama.cpp (manueller Neubau) ---
+        try:
+            llama_item = self._llama_update_item()
+            if llama_item:
+                items.append(llama_item)
+        except Exception:  # noqa: BLE001
+            pass
+
+        items.sort(key=lambda it: str(it.get("name", "")).lower())
+        return items, errors
+
+    def _llama_update_item(self) -> dict | None:
+        """Vergleicht die lokal gebaute llama.cpp-Fassung mit GitHub master."""
+        srv = tool_binary("llama-server")
+        if not srv:
+            return None
+        try:
+            r = run([srv, "--version"], timeout=20,
+                    env={"LD_LIBRARY_PATH": str(llama_lib_dir())})
+        except Exception:  # noqa: BLE001
+            return None
+        text = (r.stdout or "") + "\n" + (r.stderr or "")
+        m = re.search(r"commit\s+([0-9a-f]{7,40})", text)
+        if not m:
+            return None
+        current = m.group(1)
+        try:
+            raw = http_get(
+                "https://api.github.com/repos/ggml-org/llama.cpp/commits/master",
+                timeout=15, headers={"Accept": "application/vnd.github+json"})
+            data = json.loads(raw.decode("utf-8", "replace"))
+        except Exception:  # noqa: BLE001
+            return None
+        sha = str(data.get("sha") or "") if isinstance(data, dict) else ""
+        if not sha or sha.startswith(current) or current.startswith(sha[:7]):
+            return None
+        latest_short = sha[:7]
+        return {
+            "id": "standalone:llama.cpp",
+            "name": "llama.cpp (Werkzeuge)",
+            "source": "llamacpp",
+            "app": "llama.cpp",
+            "kind": "standalone",
+            "current": current,
+            "version": latest_short,
+            "url": "https://github.com/ggml-org/llama.cpp",
+            "dir": str(HOME / ".local" / "bin"),
+            "target": str(HOME / ".local" / "bin"),
+            "icon": "llama-server",
+            "sha": sha,
+            "manual": False,
+            "auto_install": True,
+            "hint": "",
+        }
+
     # ------------------------------------------------------- Installieren --
     @Slot("QVariantMap", "QVariantMap", result="QVariantMap")
     def install_plan(self, result, selected) -> dict:
@@ -929,6 +1312,7 @@ class UpdaterService(QObject):
                    "npm": bool|list[str] (Paketnamen),
                    "cargo": bool|list[str] (Crate-Namen),
                    "rustup": bool|list[str] (Toolchains oder "rustup"),
+                   "standalone": bool|list[str] (IDs eigenständiger Apps),
                    "firmware": bool|list[str] (Geräte-IDs oder "all")}
         Erzeugt je Eintrag einen eigenen Schritt, damit exakt die Auswahl
         installiert wird (kein „alles aktualisieren“).
@@ -1000,6 +1384,105 @@ class UpdaterService(QObject):
             for name in names:
                 if validator(name):
                     plan.append((step_kind, {"name": name}))
+        # Eigenständige Apps: Antigravity direkt; Electron-Apps aus offiziellen
+        # Archiven (OpenWhispr als Bereitstellung + Helfer-Schritt); llama.cpp
+        # als Bau-Schritt. Alles wird streng gegen die Validatoren geprüft.
+        sa_sel = selected.get("standalone")
+        if sa_sel:
+            sa_items = [it for it in (result.get("standalone") or [])
+                        if not it.get("manual")]
+            known_sa = {str(it.get("id")): it for it in sa_items if it.get("id")}
+            if sa_sel is True:
+                picked_sa = list(known_sa.values())
+            elif isinstance(sa_sel, list):
+                picked_sa = [known_sa[str(x)] for x in sa_sel if str(x) in known_sa]
+            else:
+                picked_sa = []
+            for it in picked_sa:
+                sa_name = str(it.get("name") or "Eigenständige App")
+                if it.get("app") == "antigravity":
+                    sa_url = str(it.get("url") or "")
+                    sa_build = str(it.get("build") or "")
+                    sa_target = str(it.get("dir") or it.get("target") or "")
+                    if (valid_antigravity_url(sa_url) and valid_antigravity_build(sa_build)
+                            and valid_antigravity_target(sa_target)):
+                        plan.append(("standalone_update_one", {
+                            "app": "antigravity",
+                            "url": sa_url,
+                            "build": sa_build,
+                            "dir": sa_target,
+                            "name": sa_name,
+                        }))
+                    continue
+                if it.get("source") == "llamacpp":
+                    sa_sha = str(it.get("sha") or "")
+                    if valid_llama_sha(sa_sha):
+                        plan.append(("llamacpp_update_one",
+                                     {"sha": sa_sha, "name": sa_name}))
+                    continue
+                asset_url = str(it.get("asset_url") or "")
+                if not asset_url:
+                    continue
+                sa_version = str(it.get("version") or "")
+                sa_binary = str(it.get("binary") or "")
+                sa_target = str(it.get("dir") or it.get("target") or "")
+                sa_repo = str(it.get("repo") or "")
+                if sa_repo:
+                    parts = sa_repo.split("/")
+                    url_ok = (len(parts) == 2
+                              and valid_github_release_url(asset_url, parts[0], parts[1]))
+                else:
+                    url_ok = valid_generic_tar_url(asset_url)
+                if not (url_ok and valid_version_string(sa_version)
+                        and valid_electron_binary_name(sa_binary)
+                        and valid_electron_target(sa_target)):
+                    continue
+                if it.get("needs_root"):
+                    # Nur OpenWhispr: fester Zielordner, Bereitstellung + Helfer
+                    if str(it.get("appkey") or "") != "openwhispr":
+                        continue
+                    if os.path.normpath(sa_target) != "/opt/OpenWhispr":
+                        continue
+                    plan.append(("electron_stage_one", {
+                        "appkey": "openwhispr",
+                        "url": asset_url,
+                        "version": sa_version,
+                        "binary": sa_binary,
+                        "repo": sa_repo,
+                        "name": sa_name,
+                    }))
+                    plan.append(("openwhispr_install",
+                                 {"version": sa_version, "name": sa_name}))
+                else:
+                    plan.append(("electron_update_one", {
+                        "url": asset_url,
+                        "version": sa_version,
+                        "binary": sa_binary,
+                        "dir": sa_target,
+                        "repo": sa_repo,
+                        "name": sa_name,
+                    }))
+        # AppImages: nur mit vorhandener .zsync-Datei und Werkzeug
+        ai_sel = selected.get("appimages")
+        if ai_sel:
+            ai_items = [it for it in (result.get("appimages") or [])
+                        if not it.get("manual") and it.get("zsync_path")]
+            known_ai = {str(it.get("id")): it for it in ai_items if it.get("id")}
+            if ai_sel is True:
+                picked_ai = list(known_ai.values())
+            elif isinstance(ai_sel, list):
+                picked_ai = [known_ai[str(x)] for x in ai_sel if str(x) in known_ai]
+            else:
+                picked_ai = []
+            for it in picked_ai:
+                zp = str(it.get("zsync_path") or "")
+                aipath = str(it.get("path") or "")
+                if valid_zsync_path(zp) and zp == aipath + ".zsync":
+                    plan.append(("appimage_update_one", {
+                        "zsync": zp,
+                        "path": aipath,
+                        "name": str(it.get("name") or "AppImage"),
+                    }))
         fw_sel = selected.get("firmware")
         if fw_sel:
             if fw_sel is True:

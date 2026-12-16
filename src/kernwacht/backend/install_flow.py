@@ -9,11 +9,22 @@ from __future__ import annotations
 
 import os
 import re
+import sys
 from pathlib import Path
 
 from PySide6.QtCore import QObject, Property, Signal, Slot
 
 from .process_runner import UserRunner
+from .standalone import (valid_antigravity_build,
+                                   valid_antigravity_target,
+                                   valid_antigravity_url,
+                                   valid_electron_binary_name,
+                                   valid_electron_target,
+                                   valid_generic_tar_url,
+                                   valid_github_release_url,
+                                   valid_llama_sha,
+                                   valid_version_string,
+                                   valid_zsync_path)
 from .privileged_helper import PrivilegedRunner
 from .util import (HOME, append_update_log, tool_binary, valid_cargo_crate,
                    valid_npm_package, valid_rustup_target)
@@ -29,6 +40,7 @@ _HELPER_LABELS = {
     "flatpak-update-one-system": "Aktualisiere App …",
     "fwupd-update": "Installiere Geräte-Firmware …",
     "fwupd-update-one": "Installiere Geräte-Firmware …",
+    "openwhispr-install": "Installiere OpenWhispr (Administratorrechte) …",
     "journal-vacuum": "Bereinige alte Systemprotokolle …",
     "service-restart": "Starte Dienst neu …",
     "reboot": "Starte neu …",
@@ -286,6 +298,98 @@ class InstallController(QObject):
                 self.log.emit(f"rustup nicht verfügbar oder ungültiges Ziel: {name}")
                 self._record(kind, False)
                 self._next()
+        elif kind == "standalone_update_one":
+            payload = payload or {}
+            app = str(payload.get("app", ""))
+            url = str(payload.get("url", ""))
+            build = str(payload.get("build", ""))
+            target = str(payload.get("dir") or payload.get("target", ""))
+            name = str(payload.get("name", "") or "Google Antigravity")
+            script = self._standalone_script()
+            if (app == "antigravity" and script is not None
+                    and valid_antigravity_url(url) and valid_antigravity_build(build)
+                    and valid_antigravity_target(target)):
+                self._runner_kind = kind
+                label = f"Aktualisiere {name} …"
+                if not self._runner.start(
+                        sys.executable,
+                        [str(script), "--app", "antigravity", "--url", url,
+                         "--build", build, "--dir", target],
+                        label):
+                    self._runner_kind = ""
+                    self._record(kind, False)
+                    self._next()
+            else:
+                self.log.emit("Eigenständige App konnte nicht aktualisiert werden "
+                              "(ungültige Angaben oder Skript fehlt).")
+                self._record(kind, False)
+                self._next()
+        elif kind == "electron_stage_one":
+            payload = payload or {}
+            url = str(payload.get("url", ""))
+            version = str(payload.get("version", ""))
+            binary = str(payload.get("binary", ""))
+            repo = str(payload.get("repo", ""))
+            name = str(payload.get("name", "") or "App")
+            if (valid_version_string(version) and valid_electron_binary_name(binary)
+                    and self._electron_url_ok(url, repo)):
+                self._start_standalone(
+                    ["--app", "electron-stage", "--appkey", "openwhispr",
+                     "--url", url, "--version", version, "--binary", binary,
+                     "--repo", repo],
+                    f"Bereite {name} vor (Download und Prüfung) …", kind)
+            else:
+                self.log.emit(f"Vorbereitung nicht möglich (ungültige Angaben): {name}")
+                self._record(kind, False)
+                self._next()
+        elif kind == "openwhispr_install":
+            version = str((payload or {}).get("version", ""))
+            if re.fullmatch(r"\d+\.\d+\.\d+", version):
+                self._start_helper("openwhispr-install", [version])
+            else:
+                self.log.emit("OpenWhispr: ungültige Version.")
+                self._record("openwhispr-install", False)
+                self._next()
+        elif kind == "electron_update_one":
+            payload = payload or {}
+            url = str(payload.get("url", ""))
+            version = str(payload.get("version", ""))
+            binary = str(payload.get("binary", ""))
+            target = str(payload.get("dir") or "")
+            repo = str(payload.get("repo", ""))
+            name = str(payload.get("name", "") or "App")
+            if (valid_version_string(version) and valid_electron_binary_name(binary)
+                    and valid_electron_target(target)
+                    and self._electron_url_ok(url, repo)):
+                self._start_standalone(
+                    ["--app", "electron", "--url", url, "--dir", target,
+                     "--binary", binary, "--version", version, "--repo", repo],
+                    f"Aktualisiere {name} …", kind)
+            else:
+                self.log.emit(f"Aktualisierung nicht möglich (ungültige Angaben): {name}")
+                self._record(kind, False)
+                self._next()
+        elif kind == "llamacpp_update_one":
+            sha = str((payload or {}).get("sha", ""))
+            if valid_llama_sha(sha):
+                self._start_standalone(
+                    ["--app", "llamacpp", "--sha", sha],
+                    "Aktualisiere llama.cpp (Neubau, kann dauern) …", kind)
+            else:
+                self.log.emit("llama.cpp: ungültiger Commit.")
+                self._record(kind, False)
+                self._next()
+        elif kind == "appimage_update_one":
+            zp = str((payload or {}).get("zsync", ""))
+            name = str((payload or {}).get("name", "") or "AppImage")
+            if valid_zsync_path(zp):
+                self._start_standalone(
+                    ["--app", "appimage", "--zsync", zp],
+                    f"Aktualisiere {name} …", kind)
+            else:
+                self.log.emit(f"AppImage nicht aktualisierbar (ungültige Datei): {name}")
+                self._record(kind, False)
+                self._next()
         elif kind == "firmware":
             self._start_helper("fwupd-update", [])
         elif kind == "firmware_one":
@@ -350,6 +454,47 @@ class InstallController(QObject):
             return
         self._rm_active = True
         self._runner.start("rm", ["-rf", str(p)], f"Entferne {Path(path).name} …")
+
+    def _start_standalone(self, script_args: list[str], label: str, kind: str) -> None:
+        """Startet das Standalone-Skript (ohne Shell) als einen Schritt."""
+        script = self._standalone_script()
+        if script is None:
+            self.log.emit("Das Update-Skript wurde nicht gefunden.")
+            self._record(kind, False)
+            self._next()
+            return
+        self._runner_kind = kind
+        if not self._runner.start(sys.executable,
+                                  [str(script), *script_args], label):
+            self._runner_kind = ""
+            self._record(kind, False)
+            self._next()
+
+    @staticmethod
+    def _electron_url_ok(url: str, repo: str) -> bool:
+        if repo:
+            parts = repo.split("/")
+            return (len(parts) == 2
+                    and valid_github_release_url(url, parts[0], parts[1]))
+        return valid_generic_tar_url(url)
+
+    def _standalone_script(self) -> Path | None:
+        """Findet das Standalone-Update-Skript (Repo, flache Kopie, System)."""
+        here = Path(__file__).resolve()
+        candidates = [
+            Path("/usr/libexec/kernwacht-standalone-update.py"),
+            HOME / ".local" / "share" / "kernwacht" / "kernwacht-standalone-update.py",
+            here.parent.parent / "data" / "kernwacht-standalone-update.py",
+            here.parent.parent / "kernwacht-standalone-update.py",
+            here.parent.parent.parent / "data" / "kernwacht-standalone-update.py",
+        ]
+        for cand in candidates:
+            try:
+                if cand.is_file():
+                    return cand
+            except OSError:
+                continue
+        return None
 
     def _start_helper(self, subcommand: str, args: list[str]) -> None:
         self._active_helper_cmd = subcommand
@@ -424,8 +569,15 @@ class InstallController(QObject):
                 "npm_update_one": "npm-Werkzeuge",
                 "cargo_update_one": "Cargo-Werkzeuge",
                 "rustup_update_one": "Rust-Toolchains",
+                "standalone_update_one": "Eigenständige Apps",
+                "electron_update_one": "Eigenständige Apps",
+                "openwhispr-install": "OpenWhispr",
+                "llamacpp_update_one": "llama.cpp",
+                "appimage_update_one": "AppImages",
             }
-            if kind in counts:
+            if kind == "electron_stage_one":
+                pass  # Teilschritt der OpenWhispr-Installation – keine eigene Zählung
+            elif kind in counts:
                 append_update_log({"source": counts[kind], "count": 1})
             else:
                 append_update_log({"source": kind, "count": 0})

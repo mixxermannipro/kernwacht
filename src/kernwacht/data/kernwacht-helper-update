@@ -4,7 +4,7 @@
 set -euo pipefail
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 case "${1:-}" in
-  dnf-upgrade|flatpak-upgrade-system|flatpak-update-one-system|fwupd-update|fwupd-update-one) ;;
+  dnf-upgrade|flatpak-upgrade-system|flatpak-update-one-system|fwupd-update|fwupd-update-one|openwhispr-install) ;;
   *) echo "Dieser Schritt gehört nicht zu den Updates." >&2; exit 2 ;;
 esac
 export KERNWACHT_ACTION=update

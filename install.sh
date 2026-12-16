@@ -28,6 +28,7 @@ install -m 0755 "$PKG_SRC/data/kernwacht-helper-update" "$APP_DIR/kernwacht-help
 install -m 0755 "$PKG_SRC/data/kernwacht-helper-manage" "$APP_DIR/kernwacht-helper-manage"
 install -m 0755 "$PKG_SRC/data/kernwacht-helper-configure" "$APP_DIR/kernwacht-helper-configure"
 install -m 0755 "$PKG_SRC/data/kernwacht-check.py" "$APP_DIR/kernwacht-check.py"
+install -m 0755 "$PKG_SRC/data/kernwacht-standalone-update.py" "$APP_DIR/kernwacht-standalone-update.py"
 install -m 0644 "$PKG_SRC/data/main-launcher.py" "$APP_DIR/main-launcher.py"
 install -m 0644 "$PKG_SRC/data/kernwacht.svg" "$APP_DIR/kernwacht.svg"
 install -m 0644 "$PKG_SRC/data/org.kernwacht.policy" "$APP_DIR/org.kernwacht.policy"
